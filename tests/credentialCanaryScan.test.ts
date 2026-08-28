@@ -122,6 +122,11 @@ test("credential canary scanner redacts canary-bearing parser error paths", asyn
 });
 
 interface CanaryModule {
+  canSkipEmptyRuntimeLock(
+    error: { code?: string },
+    target: string,
+    size: number,
+  ): boolean;
   getRequiredZoteroCanaryRoots(): string[];
   scanCredentialCanary(options: {
     canary: string;
@@ -132,6 +137,28 @@ interface CanaryModule {
     roots?: string[];
   }): CanaryScanResult;
 }
+
+test("canary scans skip only known empty runtime lock files", async () => {
+  const { canSkipEmptyRuntimeLock } = (await importReleaseScript(
+    "scripts/credential-canary-scan.mjs",
+  )) as CanaryModule;
+  assert.equal(
+    canSkipEmptyRuntimeLock({ code: "EBUSY" }, "C:\\profile\\parent.lock", 0),
+    true,
+  );
+  assert.equal(
+    canSkipEmptyRuntimeLock({ code: "EBUSY" }, "C:\\profile\\prefs.js", 0),
+    false,
+  );
+  assert.equal(
+    canSkipEmptyRuntimeLock({ code: "EBUSY" }, "C:\\profile\\parent.lock", 1),
+    false,
+  );
+  assert.equal(
+    canSkipEmptyRuntimeLock({ code: "ENOENT" }, "C:\\profile\\parent.lock", 0),
+    false,
+  );
+});
 
 test("formal canary roots require distinct existing Zotero directories", async () => {
   const { getRequiredZoteroCanaryRoots } = (await importReleaseScript(

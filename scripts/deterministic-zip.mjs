@@ -121,7 +121,11 @@ export function readZipEntries(file) {
   return readZipEntriesFromBytes(readFileSync(file), String(file));
 }
 
-export function readZipEntriesFromBytes(bytes, label = "<ZIP bytes>") {
+export function readZipEntriesFromBytes(
+  bytes,
+  label = "<ZIP bytes>",
+  { allowDirectoryEntries = false } = {},
+) {
   const archive = Buffer.from(bytes);
   const endOffset = findEndOfCentralDirectory(archive);
   const diskNumber = archive.readUInt16LE(endOffset + 4);
@@ -162,7 +166,12 @@ export function readZipEntriesFromBytes(bytes, label = "<ZIP bytes>") {
     const name = archive
       .subarray(nameStart, nameStart + nameLength)
       .toString("utf8");
-    assertSafeEntryName(name);
+    const isDirectory = name.endsWith("/");
+    if (isDirectory && allowDirectoryEntries) {
+      assertSafeEntryName(name.slice(0, -1));
+    } else {
+      assertSafeEntryName(name);
+    }
     if (names.has(name))
       throw new Error(`${label} contains duplicate entry ${name}`);
     names.add(name);
@@ -212,6 +221,7 @@ export function readZipEntriesFromBytes(bytes, label = "<ZIP bytes>") {
       extraLength,
       flags,
       internalAttributes,
+      isDirectory,
       localCompressedSize,
       localCrc,
       localDosDate,

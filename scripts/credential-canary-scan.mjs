@@ -30,6 +30,7 @@ const MAX_ARCHIVE_DEPTH = 4;
 const MAX_ARCHIVE_ENTRIES = 100_000;
 const MAX_ARCHIVE_ENTRY_BYTES = 512 * 1024 * 1024;
 const MAX_ARCHIVE_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024;
+const EMPTY_RUNTIME_LOCK_FILES = new Set([".parentlock", "parent.lock"]);
 
 export function requireCredentialCanary() {
   const canary = process.env[CANARY_ENVIRONMENT_VARIABLE];
@@ -120,6 +121,7 @@ export function scanCredentialCanary({
     archivesScanned: 0,
     bytesScanned: 0,
     filesScanned: 0,
+    emptyRuntimeLocksSkipped: 0,
     findings: [],
     gitBlobsScanned: 0,
     patterns: createCanaryPatterns(canary),
@@ -153,6 +155,7 @@ export function scanCredentialCanary({
         .sort(compareNames),
       gitBlobsScanned: state.gitBlobsScanned,
       filesScanned: state.filesScanned,
+      emptyRuntimeLocksSkipped: state.emptyRuntimeLocksSkipped,
       archivesScanned: state.archivesScanned,
       archiveEntriesScanned: state.archiveEntriesScanned,
       rootsScanned: state.rootsScanned,
@@ -425,8 +428,26 @@ function scanPath(target, label, state) {
   }
   if (state.seenFiles.has(identity)) return;
   state.seenFiles.add(identity);
+  let bytes;
+  try {
+    bytes = readFileSync(target);
+  } catch (error) {
+    if (canSkipEmptyRuntimeLock(error, target, metadata.size)) {
+      state.emptyRuntimeLocksSkipped += 1;
+      return;
+    }
+    throw error;
+  }
   state.filesScanned += 1;
-  scanBytes(readFileSync(target), label, state, 0);
+  scanBytes(bytes, label, state, 0);
+}
+
+export function canSkipEmptyRuntimeLock(error, target, size) {
+  return (
+    Number(size) === 0 &&
+    EMPTY_RUNTIME_LOCK_FILES.has(path.basename(target).toLowerCase()) &&
+    new Set(["EACCES", "EBUSY", "EPERM"]).has(error?.code)
+  );
 }
 
 function scanBytes(bytes, label, state, archiveDepth) {
@@ -453,7 +474,9 @@ function scanBytes(bytes, label, state, archiveDepth) {
   }
   let entries;
   try {
-    entries = readZipEntriesFromBytes(bytes, displayLabel);
+    entries = readZipEntriesFromBytes(bytes, displayLabel, {
+      allowDirectoryEntries: true,
+    });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
@@ -467,6 +490,7 @@ function scanBytes(bytes, label, state, archiveDepth) {
   }
   state.archivesScanned += 1;
   for (const entry of entries) {
+    if (entry.isDirectory) continue;
     if (entry.data.length > MAX_ARCHIVE_ENTRY_BYTES) {
       throw new Error(
         `Credential canary scan refuses oversized entry ${displayLabel}!/${redactCanaryFromLabel(entry.name, state.patterns)}`,

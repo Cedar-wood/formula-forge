@@ -22,6 +22,11 @@ interface DeterministicZipModule {
     method: number;
     name: string;
   }>;
+  readZipEntriesFromBytes(
+    bytes: Buffer,
+    label?: string,
+    options?: { allowDirectoryEntries?: boolean },
+  ): Array<{ isDirectory: boolean; name: string }>;
   toDosDateTime(epochSeconds: number): { dosDate: number; dosTime: number };
 }
 
@@ -33,6 +38,23 @@ test("deterministic ZIP rejects ambiguous or out-of-range epochs", async () => {
   assert.throws(
     () => toDosDateTime(Date.UTC(2108, 0, 1) / 1000),
     /DOS timestamp range/,
+  );
+});
+
+test("generic ZIP inspection can safely accept standard directory entries", async () => {
+  const { readZipEntriesFromBytes } = (await importReleaseScript(
+    "scripts/deterministic-zip.mjs",
+  )) as DeterministicZipModule;
+  const archive = createDirectoryOnlyZip("chrome/");
+  assert.throws(
+    () => readZipEntriesFromBytes(archive, "directory.zip"),
+    /Unsafe ZIP entry name/,
+  );
+  assert.deepEqual(
+    readZipEntriesFromBytes(archive, "directory.zip", {
+      allowDirectoryEntries: true,
+    }).map(({ isDirectory, name }) => ({ isDirectory, name })),
+    [{ isDirectory: true, name: "chrome/" }],
   );
 });
 
@@ -137,6 +159,31 @@ test("ZIP reader rejects traversal names", async () => {
     rmSync(root, { force: true, recursive: true });
   }
 });
+
+function createDirectoryOnlyZip(entryName: string): Buffer {
+  const name = Buffer.from(entryName, "utf8");
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(name.length, 26);
+
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(0x0314, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(name.length, 28);
+  central.writeUInt32LE((0o40755 << 16) >>> 0, 38);
+
+  const centralOffset = local.length + name.length;
+  const centralSize = central.length + name.length;
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(centralSize, 12);
+  end.writeUInt32LE(centralOffset, 16);
+  return Buffer.concat([local, name, central, name, end]);
+}
 
 function importReleaseScript(file: string): Promise<unknown> {
   return runtimeImport(pathToFileURL(path.resolve(file)).href);
