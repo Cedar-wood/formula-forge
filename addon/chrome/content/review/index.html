@@ -1,0 +1,311 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-l10n-id="review-title">Formula Review</title>
+    <link rel="localization" href="__addonRef__-addon.ftl" />
+    <link rel="stylesheet" href="chrome://zotero-platform/content/zotero.css" />
+    <link rel="stylesheet" href="formula-review.css?v=__buildTimestamp__" />
+    <script>
+      Services.scriptloader.loadSubScript(
+        "chrome://zotero/content/include.js",
+        this,
+      );
+    </script>
+    <script defer src="formula-review.js?v=__buildTimestamp__"></script>
+  </head>
+  <body>
+    <header class="review-toolbar">
+      <div>
+        <h1 data-l10n-id="review-title">Formula Review</h1>
+        <p data-l10n-id="review-subtitle">
+          Verify model candidates before using approved LaTeX.
+        </p>
+      </div>
+      <div class="review-toolbar-fields">
+        <label class="review-filter-field">
+          <span data-l10n-id="review-filter-label">Queue</span>
+          <select id="status-filter">
+            <option value="pending" data-l10n-id="review-filter-pending">
+              Needs review
+            </option>
+            <option value="all" data-l10n-id="review-filter-all">All</option>
+            <option
+              value="unrecognized"
+              data-l10n-id="review-status-unrecognized"
+            >
+              Unrecognized
+            </option>
+            <option
+              value="provisional"
+              data-l10n-id="review-status-provisional"
+            >
+              Provisional
+            </option>
+            <option
+              value="needs-human"
+              data-l10n-id="review-status-needs-human"
+            >
+              Needs human
+            </option>
+            <option value="approved" data-l10n-id="review-status-approved">
+              Approved
+            </option>
+            <option value="rejected" data-l10n-id="review-status-rejected">
+              Rejected
+            </option>
+            <option value="stale" data-l10n-id="review-status-stale">
+              Stale
+            </option>
+          </select>
+        </label>
+        <label class="review-filter-field">
+          <span data-l10n-id="review-provider-label">Model profile</span>
+          <select id="provider-profile"></select>
+        </label>
+      </div>
+      <div class="review-toolbar-actions">
+        <button
+          id="batch-recognize"
+          class="primary"
+          type="button"
+          data-l10n-id="review-batch-recognize"
+        >
+          Recognize selected
+        </button>
+        <button
+          id="cancel-recognition"
+          type="button"
+          data-l10n-id="review-batch-recognize-cancel"
+          hidden
+        >
+          Cancel recognition
+        </button>
+        <button
+          id="batch-approve"
+          type="button"
+          data-l10n-id="review-batch-approve"
+        >
+          Approve visible
+        </button>
+        <button id="refresh" type="button" data-l10n-id="review-refresh">
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    <div id="error-banner" class="review-error" role="alert" hidden></div>
+    <main id="review-layout" class="review-layout">
+      <aside class="review-queue" aria-labelledby="queue-title">
+        <div class="review-queue-heading">
+          <h2 id="queue-title" data-l10n-id="review-queue-title">Cases</h2>
+          <span id="queue-count" aria-live="polite"></span>
+        </div>
+        <div class="review-document-filter">
+          <label for="document-filter" data-l10n-id="review-document-label">
+            Document
+          </label>
+          <select id="document-filter"></select>
+        </div>
+        <div class="review-queue-search">
+          <input
+            id="queue-search"
+            type="search"
+            data-l10n-id="review-search"
+            placeholder="Search document, PDF, author, year, page, formula number, or LaTeX"
+            aria-label="Search formula queue"
+          />
+        </div>
+        <section
+          class="review-queue-selection"
+          aria-labelledby="recognition-selection-title"
+        >
+          <div class="review-queue-selection-heading">
+            <strong
+              id="recognition-selection-title"
+              data-l10n-id="review-recognition-selection-title"
+            >
+              Batch recognition
+            </strong>
+            <span id="selection-count" aria-live="polite"></span>
+          </div>
+          <label class="review-queue-select-visible">
+            <input id="select-visible" type="checkbox" />
+            <span data-l10n-id="review-select-visible">
+              Select unrecognized in current view
+            </span>
+          </label>
+        </section>
+        <div id="queue-list" class="review-queue-list"></div>
+      </aside>
+
+      <div
+        id="queue-resizer"
+        class="review-queue-resizer"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-valuemin="280"
+        aria-valuemax="420"
+        aria-valuenow="320"
+        data-l10n-id="review-queue-resizer"
+        aria-label="Resize formula navigation"
+      ></div>
+
+      <section class="review-workspace" aria-live="polite">
+        <div id="empty-state" class="review-empty">
+          <p data-l10n-id="review-loading">Loading formula review queue...</p>
+        </div>
+        <article id="case-view" hidden>
+          <header class="review-case-header">
+            <div class="review-case-heading">
+              <div class="review-case-eyebrow">
+                <span id="source-caption" class="review-source-caption"></span>
+                <span id="status-badge" class="review-status"></span>
+              </div>
+              <h2 id="document-title"></h2>
+              <p id="source-meta" class="review-source-meta"></p>
+            </div>
+            <button
+              id="open-source"
+              type="button"
+              data-l10n-id="review-open-source"
+            >
+              Open source
+            </button>
+          </header>
+
+          <div class="review-content">
+            <section class="review-image-pane" aria-labelledby="image-title">
+              <div class="review-pane-heading">
+                <h3 id="image-title" data-l10n-id="review-image-title">
+                  Formula image
+                </h3>
+                <button
+                  id="copy-image"
+                  type="button"
+                  data-l10n-id="review-copy-image"
+                >
+                  Copy image
+                </button>
+              </div>
+              <div class="review-image-frame">
+                <img id="formula-image" alt="" />
+                <span id="image-state" data-l10n-id="review-image-loading">
+                  Loading image...
+                </span>
+              </div>
+            </section>
+
+            <section class="review-editor-pane" aria-labelledby="editor-title">
+              <div class="review-candidate-row">
+                <label>
+                  <span data-l10n-id="review-candidate-label">Candidate</span>
+                  <select id="candidate-select"></select>
+                </label>
+                <p id="candidate-meta"></p>
+              </div>
+              <div
+                id="candidate-list"
+                class="review-candidate-list"
+                role="listbox"
+                data-l10n-id="review-candidate-list-label"
+                aria-label="All formula candidates"
+              ></div>
+              <section class="review-history-section">
+                <div class="review-section-heading">
+                  <h3 data-l10n-id="review-history-title">Review history</h3>
+                  <span id="review-history-count"></span>
+                </div>
+                <div id="review-history" class="review-history"></div>
+              </section>
+              <div class="review-editor-heading">
+                <div>
+                  <h3 id="editor-title" data-l10n-id="review-editor-label">
+                    LaTeX source
+                  </h3>
+                  <p data-l10n-id="review-editor-hint">
+                    Edit the LaTeX directly, then save it as a new human
+                    revision or save and approve it.
+                  </p>
+                </div>
+                <span id="draft-state" class="review-draft-state"></span>
+              </div>
+              <div id="latex-editor" class="review-latex-editor"></div>
+              <h3 data-l10n-id="review-preview-label">Preview</h3>
+              <div id="latex-preview" class="review-preview"></div>
+              <p id="preview-error" class="review-preview-error" hidden></p>
+              <p id="stale-warning" class="review-stale-warning" hidden></p>
+            </section>
+          </div>
+
+          <footer class="review-actions">
+            <div class="review-navigation">
+              <button
+                id="previous"
+                type="button"
+                data-l10n-id="review-previous"
+              >
+                Previous
+              </button>
+              <button id="next" type="button" data-l10n-id="review-next">
+                Next
+              </button>
+            </div>
+            <p id="action-status" role="status"></p>
+            <div class="review-decision-actions">
+              <button
+                id="request-recognition"
+                type="button"
+                data-l10n-id="review-request-recognition"
+              >
+                Independent recognition
+              </button>
+              <button
+                id="request-model-review"
+                type="button"
+                data-l10n-id="review-request-model-review"
+              >
+                Model review
+              </button>
+              <button id="copy" type="button" data-l10n-id="review-copy">
+                Copy LaTeX
+              </button>
+              <button id="reject" type="button" data-l10n-id="review-reject">
+                Reject
+              </button>
+              <button
+                id="reset-draft"
+                type="button"
+                data-l10n-id="review-reset-draft"
+              >
+                Undo edit
+              </button>
+              <button
+                id="save-draft"
+                type="button"
+                data-l10n-id="review-save-draft"
+              >
+                Save human revision
+              </button>
+              <button
+                id="save-approve"
+                class="primary"
+                type="button"
+                data-l10n-id="review-save-approve"
+              >
+                Save and approve
+              </button>
+            </div>
+          </footer>
+          <p class="review-shortcuts" data-l10n-id="review-shortcuts">
+            Ctrl/Cmd+S save revision · Ctrl/Cmd+Enter approve · Alt+Left/Right
+            navigate · Ctrl/Cmd+Shift+C copy
+          </p>
+        </article>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,8 +1,17 @@
 import { build, transform } from "esbuild";
 import { createHash } from "crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
+import path from "path";
 import details from "../package.json" with { type: "json" };
 import { esbuildOptions } from "./build.mjs";
+
+const hasUpdateURL = isNonEmptyString(details.config.updateURL);
+const hasUpdateLink = isNonEmptyString(details.config.updateLink);
+if (!hasUpdateURL) {
+  throw new Error(
+    "Zotero 10 requires config.updateURL in the install manifest",
+  );
+}
 
 const result = await build({
   ...esbuildOptions,
@@ -16,17 +25,23 @@ if (!result.outputFiles?.length) {
 
 const requiredInputs = [
   "src/domain/figureGallery.ts",
+  "src/domain/figureResultMaintenance.ts",
+  "src/domain/galleryExport.ts",
   "src/domain/layout.ts",
   "src/domain/pdfCoordinates.ts",
   "src/domain/resultRegion.ts",
   "src/domain/figureResults.ts",
+  "src/domain/formulaReview.ts",
   "src/features/library/figureBatchController.ts",
   "src/features/gallery/figureGalleryController.ts",
   "src/features/gallery/galleryFilters.ts",
   "src/features/gallery/galleryImageLoadCoordinator.ts",
   "src/features/gallery/figureGalleryView.ts",
   "src/features/gallery/galleryLibraryLoadCoordinator.ts",
+  "src/features/preferences/storagePreferencesController.ts",
   "src/features/latex-editor/latexEditorView.ts",
+  "src/features/review/formulaReviewController.ts",
+  "src/features/review/formulaReviewView.ts",
   "src/features/reader/codeMirrorLatexEditor.ts",
   "src/features/reader/figureSidebarPanel.ts",
   "src/features/reader/imageLoadMonitor.ts",
@@ -34,14 +49,22 @@ const requiredInputs = [
   "src/platform/zotero/pdfTranslate.ts",
   "src/platform/zotero/figureGallery.ts",
   "src/platform/zotero/mainTab.ts",
+  "src/platform/zotero/formulaReview.ts",
+  "src/platform/zotero/galleryExport.ts",
+  "src/platform/zotero/readerSidebarBridge.ts",
   "src/platform/zotero/annotations.ts",
   "src/platform/zotero/attachmentFile.ts",
   "src/services/figureOutputService.ts",
   "src/services/formula/formulaLatexCoordinator.ts",
   "src/services/formula/formulaLatexService.ts",
+  "src/services/formula/formulaReviewIndex.ts",
   "src/services/layout/layoutAnalyzer.ts",
   "src/services/results/figureResultStore.ts",
+  "src/services/results/figureResultAttachmentLocks.ts",
   "src/services/results/figureGalleryIndex.ts",
+  "src/services/results/figureResultMaintenanceService.ts",
+  "src/services/results/galleryExportService.ts",
+  "src/services/portable/storedZip.ts",
   "src/services/layout/workerPool.ts",
   "src/services/pdf/muPdfEngine.ts",
   "src/services/model/modelCatalog.ts",
@@ -60,6 +83,7 @@ const outputPaths = new Set(
 for (const output of [
   `/build/addon/chrome/content/gallery/gallery.js`,
   `/build/addon/chrome/content/latex-editor/latex-editor.js`,
+  `/build/addon/chrome/content/review/formula-review.js`,
   `/build/addon/chrome/content/scripts/${details.config.addonRef}.js`,
 ]) {
   if (![...outputPaths].some((path) => path.endsWith(output))) {
@@ -73,6 +97,8 @@ const requiredAssets = [
   "addon/chrome/content/gallery/index.html",
   "addon/chrome/content/latex-editor/index.html",
   "addon/chrome/content/latex-editor/latex-editor.css",
+  "addon/chrome/content/review/formula-review.css",
+  "addon/chrome/content/review/index.html",
   "addon/chrome/content/models/darknoah99/DocLayout-YOLO-DocStructBench-onnx/config.json",
   "addon/chrome/content/models/darknoah99/DocLayout-YOLO-DocStructBench-onnx/preprocessor_config.json",
   "node_modules/@huggingface/transformers/dist/ort-wasm-simd-threaded.jsep.mjs",
@@ -91,13 +117,14 @@ for (const asset of requiredAssets) {
     throw new Error(`Required asset is missing: ${asset}`);
 }
 
-validateZotero9Manifest("addon/manifest.json");
-validateZotero9UpdateTemplate("scripts/update-template.json");
+validateZotero10Manifest("addon/manifest.json");
+validatePluginIdentity();
 const embeddedModel = validateModelManifest();
 validateEmbeddedModel(embeddedModel);
 validatePreferencesMarkup();
 validateGalleryMarkup();
 validateLatexEditorMarkup();
+validateFormulaReviewMarkup();
 
 await transform(readFileSync("addon/chrome/content/yolo-worker.js", "utf8"), {
   loader: "js",
@@ -111,40 +138,81 @@ for (const key of [
   "addonID",
   "addonRef",
   "addonInstance",
-  "updateLink",
+  "addonName",
   "updateURL",
+  "xpiFileName",
 ]) {
   if (!details.config[key])
     throw new Error(`package.json config.${key} is missing`);
 }
-
 const bundleBytes = result.outputFiles.reduce(
   (total, output) => total + output.contents.byteLength,
   0,
 );
 console.log(`Build check passed (${bundleBytes} bundle bytes)`);
 
-function validateZotero9Manifest(file) {
+function validateZotero10Manifest(file) {
   const manifest = JSON.parse(readFileSync(file, "utf8"));
   const application = manifest.applications?.zotero;
-  if (
-    application?.strict_min_version !== "9.0" ||
-    application?.strict_max_version !== "9.*"
-  ) {
-    throw new Error(`${file} must support Zotero 9 only`);
+  validateZotero10Application(application, file);
+  if (application?.update_url !== "__updateURL__") {
+    throw new Error(
+      `${file} must expose the required __updateURL__ placeholder`,
+    );
   }
 }
 
-function validateZotero9UpdateTemplate(file) {
-  const template = JSON.parse(readFileSync(file, "utf8"));
-  const updates = Object.values(template.addons ?? {})[0]?.updates;
-  const application = updates?.[0]?.applications?.zotero;
+function validatePluginIdentity() {
+  const expected = {
+    addonID: "formulaforge@formula-forge.invalid",
+    addonInstance: "FormulaForge",
+    addonName: "Formula Forge",
+    addonRef: "formulaforge",
+    prefsPrefix: "extensions.zotero.formulaforge",
+    updateURL: "https://formula-forge.invalid/update.json",
+    xpiFileName: "formula-forge.xpi",
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    if (details.config[key] !== value) {
+      throw new Error(`package.json config.${key} must be ${value}`);
+    }
+  }
   if (
-    updates?.length !== 1 ||
-    application?.strict_min_version !== "9.0" ||
-    application?.strict_max_version !== "9.*"
+    path.basename(details.config.xpiFileName) !== details.config.xpiFileName ||
+    !details.config.xpiFileName.endsWith(".xpi")
   ) {
-    throw new Error(`${file} must publish updates for Zotero 9 only`);
+    throw new Error("config.xpiFileName must be a plain .xpi file name");
+  }
+  const updateURL = new URL(details.config.updateURL);
+  if (
+    updateURL.protocol !== "https:" ||
+    updateURL.hostname !== "formula-forge.invalid" ||
+    updateURL.pathname !== "/update.json"
+  ) {
+    throw new Error(
+      "config.updateURL must remain the independent inert Formula Forge URL until a release channel exists",
+    );
+  }
+  if (hasUpdateLink) {
+    throw new Error(
+      "config.updateLink must stay unset until Formula Forge publishes an independent XPI",
+    );
+  }
+  const metadata = JSON.stringify(details);
+  if (
+    metadata.includes("MuiseDestiny/zotero-figure") ||
+    metadata.includes("zoterofigure@polygon.org")
+  ) {
+    throw new Error("Formula Forge metadata must not reuse upstream identity");
+  }
+}
+
+function validateZotero10Application(application, file) {
+  if (
+    application?.strict_min_version !== "10.0" ||
+    application?.strict_max_version !== "10.0.*"
+  ) {
+    throw new Error(`${file} must support Zotero 10.0.* only`);
   }
 }
 
@@ -291,9 +359,41 @@ function validateLatexEditorMarkup() {
   }
 }
 
+function validateFormulaReviewMarkup() {
+  const markup = readFileSync("addon/chrome/content/review/index.html", "utf8");
+  for (const id of [
+    "candidate-select",
+    "case-view",
+    "formula-image",
+    "latex-editor",
+    "latex-preview",
+    "queue-list",
+    "reject",
+    "save-approve",
+    "status-filter",
+  ]) {
+    if (!markup.includes(`id="${id}"`)) {
+      throw new Error(`Formula review markup is missing #${id}`);
+    }
+  }
+  if (
+    !markup.includes("chrome://zotero/content/include.js") ||
+    !markup.includes('src="formula-review.js?v=__buildTimestamp__"') ||
+    !markup.includes('href="formula-review.css?v=__buildTimestamp__"')
+  ) {
+    throw new Error(
+      "Formula review must load the Zotero bridge and local assets",
+    );
+  }
+}
+
 function findFiles(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const entryPath = `${directory}/${entry.name}`;
     return entry.isDirectory() ? findFiles(entryPath) : [entryPath];
   });
+}
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
 }

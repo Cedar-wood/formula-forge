@@ -1,15 +1,15 @@
 {
   "name": "zotero-figure",
-  "version": "1.0.0",
-  "description": "Local figure and table extraction for Zotero PDFs",
+  "version": "0.1.0-beta.10",
+  "description": "Formula Forge: multi-model formula review and local figure extraction for Zotero 10 PDFs",
   "config": {
-    "addonName": "PDF Figure",
-    "addonID": "zoterofigure@polygon.org",
-    "addonRef": "zoterofigure",
-    "addonInstance": "ZoteroFigure",
-    "prefsPrefix": "extensions.zotero.zoterofigure",
-    "updateLink": "https://github.com/MuiseDestiny/zotero-figure/releases/latest/download/zotero-figure.xpi",
-    "updateURL": "https://raw.githubusercontent.com/MuiseDestiny/zotero-figure/bootstrap/update.json"
+    "addonName": "Formula Forge",
+    "addonID": "formulaforge@formula-forge.invalid",
+    "addonRef": "formulaforge",
+    "addonInstance": "FormulaForge",
+    "prefsPrefix": "extensions.zotero.formulaforge",
+    "updateURL": "https://formula-forge.invalid/update.json",
+    "xpiFileName": "formula-forge.xpi"
   },
   "main": "src/index.ts",
   "scripts": {
@@ -32,16 +32,8 @@
     "release": "release-it --only-version --preReleaseId=beta",
     "update-deps": "npm update --save"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/MuiseDestiny/zotero-figure.git"
-  },
-  "author": "Polygon",
+  "author": "Polygon and Formula Forge contributors",
   "license": "AGPL-3.0-or-later",
-  "bugs": {
-    "url": "https://github.com/MuiseDestiny/zotero-figure/issues"
-  },
-  "homepage": "https://github.com/MuiseDestiny/zotero-figure#readme",
   "engines": {
     "node": ">=20.10"
   },

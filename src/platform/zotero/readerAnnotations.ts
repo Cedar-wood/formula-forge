@@ -2,6 +2,8 @@ import {
   getGeneratedAnnotationKind,
   isGeneratedResultAnnotationData,
 } from "./annotations";
+import { createZoteroClipboardAdapter } from "./clipboard";
+import { createZoteroSaveFileAdapter } from "./filePicker";
 import type { PdfReader } from "./reader";
 
 export interface ReaderAnnotationData {
@@ -29,11 +31,6 @@ export interface ReaderAnnotationManagerCompat {
     tags: string[];
   };
   render(): void;
-}
-
-interface ReaderImageActionsCompat {
-  _onCopyImage?: (image: string) => Promise<void>;
-  _onSaveImageAs?: (image: string) => Promise<void>;
 }
 
 export function getReaderAnnotationManager(
@@ -69,22 +66,24 @@ export async function copyReaderAnnotationImage(
   reader: PdfReader,
   image: string,
 ): Promise<void> {
-  const actions = reader._internalReader as unknown as ReaderImageActionsCompat;
-  if (!actions._onCopyImage) {
-    throw new Error("Zotero's image clipboard action is unavailable");
-  }
-  await actions._onCopyImage(image);
+  void reader;
+  createZoteroClipboardAdapter().copyPngDataURL(image);
 }
 
 export async function saveReaderAnnotationImage(
   reader: PdfReader,
   image: string,
 ): Promise<void> {
-  const actions = reader._internalReader as unknown as ReaderImageActionsCompat;
-  if (!actions._onSaveImageAs) {
-    throw new Error("Zotero's image save action is unavailable");
-  }
-  await actions._onSaveImageAs(image);
+  void reader;
+  const files = createZoteroSaveFileAdapter();
+  const path = await files.chooseSavePath({
+    filterLabel: "PNG image (*.png)",
+    filterPattern: "*.png",
+    suggestedName: "formula-forge-image.png",
+    title: "Save Formula Forge image",
+  });
+  if (!path) return;
+  await files.writeFileAtomically(path, decodePngDataURL(image));
 }
 
 export async function navigateToReaderAnnotation(
@@ -93,4 +92,16 @@ export async function navigateToReaderAnnotation(
 ): Promise<void> {
   if (!annotation.position) return;
   await reader.navigate({ position: annotation.position });
+}
+
+function decodePngDataURL(source: string): Uint8Array {
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/]+=*)$/i.exec(source);
+  if (!match) throw new Error("Cannot save an invalid PNG data URL");
+  const binary = atob(match[1]);
+  if (!binary.length) throw new Error("Cannot save an empty PNG image");
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
 }

@@ -9,7 +9,7 @@ Services.obs.notifyObservers(null, "startupcache-invalidate", null);
 const { AddonManager } = ChromeUtils.import("resource://gre/modules/AddonManager.jsm");
 const addon = await AddonManager.getAddonByID("${addonID}");
 await addon.reload();
-const progressWindowKey = "__zoteroFigureHotReloadProgressWindow";
+const progressWindowKey = "__formulaForgeHotReloadProgressWindow";
 Zotero[progressWindowKey]?.close();
 const progressWindow = new Zotero.ProgressWindow({ closeOnClick: true });
 Zotero[progressWindowKey] = progressWindow;

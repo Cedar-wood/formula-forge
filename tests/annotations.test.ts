@@ -11,7 +11,7 @@ import type { PdfReader } from "../src/platform/zotero/reader";
 
 test("identifies generated annotations by both author and tag", () => {
   assert.equal(
-    isGeneratedResultAnnotation(annotation("zoterofigure", "Figure 2")),
+    isGeneratedResultAnnotation(annotation("formulaforge", "Figure 2")),
     true,
   );
   assert.equal(
@@ -19,11 +19,11 @@ test("identifies generated annotations by both author and tag", () => {
     false,
   );
   assert.equal(
-    isGeneratedResultAnnotation(annotation("zoterofigure", "Important")),
+    isGeneratedResultAnnotation(annotation("formulaforge", "Important")),
     false,
   );
   assert.equal(
-    isGeneratedResultAnnotation(annotation("zoterofigure", "Formula 7")),
+    isGeneratedResultAnnotation(annotation("formulaforge", "Formula 7")),
     true,
   );
 });
@@ -100,7 +100,7 @@ test("updates an existing generated annotation after a manual caption edit", asy
   const candidate = makeCandidate("Figure 1", "Figure 1. Corrected caption");
   let saves = 0;
   const annotation = {
-    annotationAuthorName: "zoterofigure",
+    annotationAuthorName: "formulaforge",
     annotationComment: "Figure 1. Detected caption",
     annotationPosition: JSON.stringify({
       pageIndex: candidate.pageIndex,
@@ -132,7 +132,7 @@ test("updates an existing generated annotation after a region correction", async
   };
   let saves = 0;
   const existing = {
-    annotationAuthorName: "zoterofigure",
+    annotationAuthorName: "formulaforge",
     annotationComment: previous.comment,
     annotationPosition: JSON.stringify({
       pageIndex: previous.pageIndex,
@@ -277,7 +277,7 @@ function makeExistingAnnotation(candidate: AnnotationCandidate): {
     item: undefined as unknown as Zotero.Item,
   };
   state.item = {
-    annotationAuthorName: "zoterofigure",
+    annotationAuthorName: "formulaforge",
     annotationComment: candidate.comment,
     annotationPosition: JSON.stringify({
       pageIndex: candidate.pageIndex,

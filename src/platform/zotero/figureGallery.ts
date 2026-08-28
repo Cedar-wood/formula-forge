@@ -9,6 +9,23 @@ export interface FigureGalleryPlatform {
   logError(error: Error): void;
   openPdf(attachmentID: number, pageIndex: number, rect: Rect): Promise<void>;
   readFile(path: string): Promise<Uint8Array>;
+  statFile?(path: string): Promise<{ size: number }>;
+}
+
+interface ZoteroPaneLibrarySelection {
+  getSelectedLibraryID?(): number;
+  getSelectedLibraryIDs?(): number[];
+}
+
+function getSelectedLibraryID(): number | undefined {
+  const pane = Zotero.getActiveZoteroPane() as
+    | ZoteroPaneLibrarySelection
+    | undefined;
+  const selectedLibraryIDs = pane?.getSelectedLibraryIDs?.();
+  const selected =
+    selectedLibraryIDs?.find((libraryID) => Number.isInteger(libraryID)) ??
+    pane?.getSelectedLibraryID?.();
+  return Number.isInteger(selected) ? selected : undefined;
 }
 
 export function createZoteroFigureGalleryPlatform(): FigureGalleryPlatform {
@@ -17,12 +34,8 @@ export function createZoteroFigureGalleryPlatform(): FigureGalleryPlatform {
       Zotero.Items.getByLibraryAndKeyAsync(libraryID, key),
     getCollectionName: (collectionID) =>
       Zotero.Collections.get(collectionID)?.name,
-    getDefaultLibraryID: () => {
-      const selected = Zotero.getActiveZoteroPane()?.getSelectedLibraryID();
-      return Number.isInteger(selected)
-        ? (selected as number)
-        : Zotero.Libraries.userLibraryID;
-    },
+    getDefaultLibraryID: () =>
+      getSelectedLibraryID() ?? Zotero.Libraries.userLibraryID,
     listLibraries: () =>
       Zotero.Libraries.getAll()
         .filter(({ libraryType }) => libraryType !== "feed")
@@ -36,5 +49,9 @@ export function createZoteroFigureGalleryPlatform(): FigureGalleryPlatform {
       );
     },
     readFile: (path) => IOUtils.read(path),
+    statFile: async (path) => {
+      const stat = await IOUtils.stat(path);
+      return { size: stat.size ?? 0 };
+    },
   };
 }

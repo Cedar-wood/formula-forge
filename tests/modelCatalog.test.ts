@@ -1,6 +1,9 @@
 import * as assert from "node:assert/strict";
 import test from "node:test";
 import {
+  MODEL_LICENSE,
+  MODEL_SOURCE_REVISION,
+  MODEL_SOURCE_URL,
   MODEL_VARIANTS,
   RECOMMENDED_MODEL,
   findModelVariant,
@@ -15,6 +18,9 @@ test("recognizes only model files with an approved size and SHA-256 pair", () =>
 });
 
 test("model manifest entries are versioned, unique, and well formed", () => {
+  assert.equal(MODEL_LICENSE, "Apache-2.0");
+  assert.match(MODEL_SOURCE_URL, /^https:\/\/huggingface\.co\//);
+  assert.match(MODEL_SOURCE_REVISION, /^[a-f0-9]{40}$/);
   assert.equal(MODEL_VARIANTS.length, 1);
   assert.equal(RECOMMENDED_MODEL.quantized, true);
   assert.equal(

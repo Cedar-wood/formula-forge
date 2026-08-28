@@ -6,13 +6,23 @@ import type {
 import type { FormulaLatexPlatform } from "../../platform/zotero/formulaLatex";
 import { createZoteroFormulaLatexPlatform } from "../../platform/zotero/formulaLatex";
 import { AsyncPermitPool } from "../concurrency/asyncPermitPool";
-import { getPref } from "../../utils/prefs";
 import {
   isCancellationError,
   OperationCancelledError,
   throwIfAborted,
 } from "../../utils/cancellation";
-import { recognizeFormulaLatex } from "./formulaLatexService";
+import {
+  FormulaLatexServiceError,
+  recognizeFormulaLatex,
+} from "./formulaLatexService";
+import type { FormulaProviderWorkflow } from "./formulaProviderWorkflow";
+import type { FormulaBatchTarget } from "../../domain/formulaBatch";
+import {
+  FormulaProviderError,
+  getFormulaProviderErrorMessage,
+  isFormulaProviderErrorCode,
+  type FormulaProviderErrorCode,
+} from "./providers/errors";
 
 const FORMULA_REQUEST_CONCURRENCY = 2;
 
@@ -32,6 +42,16 @@ interface ActiveFormulaRecognition {
 }
 
 interface FormulaLatexResultStore {
+  appendFormulaCandidate?(
+    item: Zotero.Item,
+    resultID: string,
+    input: {
+      expectedImageIdentity: string;
+      expectedRevision?: number;
+      latex: string;
+      source: "recognition";
+    },
+  ): Promise<{ result: StoredFigureResult } | undefined>;
   list(item: Zotero.Item): Promise<StoredFigureResult[]>;
   listIndexedAttachmentKeys(libraryID: number): Promise<string[]>;
   readFormulaRecognitionInput(
@@ -56,25 +76,53 @@ export interface FormulaLatexBatchProgress {
   completed: number;
   failed: number;
   phase: "recognizing" | "scanning";
+  /** First item failure, normalized so it is safe to show in the UI. */
+  representativeFailure?: FormulaLatexBatchFailure;
   succeeded: number;
   total: number;
 }
 
+export type FormulaLatexBatchFailureCode =
+  | FormulaProviderErrorCode
+  | "recognition-failed";
+
+export interface FormulaLatexBatchFailure {
+  code: FormulaLatexBatchFailureCode;
+  message: string;
+}
+
 export interface FormulaLatexBatchSummary {
   failed: number;
+  /** First item failure, normalized so it is safe to show in the UI. */
+  representativeFailure?: FormulaLatexBatchFailure;
   succeeded: number;
   total: number;
+}
+
+export interface FormulaLatexBatchDisclosure {
+  total: number;
+}
+
+export interface FormulaLatexSelectedBatchOptions {
+  confirmRequests?: (
+    disclosure: FormulaLatexBatchDisclosure,
+  ) => boolean | Promise<boolean>;
+  onProgress?: (progress: FormulaLatexBatchProgress) => void;
+  profileID?: string;
+  signal?: AbortSignal;
 }
 
 export interface FormulaLatexCoordinatorOptions {
   getApiKey?(): string;
   isAutoRecognitionEnabled?(): boolean;
   platform?: FormulaLatexPlatform;
+  providerWorkflow?: Pick<FormulaProviderWorkflow, "recognizeInput">;
   recognize?: typeof recognizeFormulaLatex;
 }
 
 export interface FormulaLatexRecognitionOptions {
   force?: boolean;
+  profileID?: string;
   signal?: AbortSignal;
 }
 
@@ -90,6 +138,10 @@ export class FormulaLatexCoordinator {
   private readonly lifecycleController = new AbortController();
   private readonly permits = new AsyncPermitPool(FORMULA_REQUEST_CONCURRENCY);
   private readonly platform: FormulaLatexPlatform;
+  private readonly providerWorkflow?: Pick<
+    FormulaProviderWorkflow,
+    "recognizeInput"
+  >;
   private readonly recognizer: typeof recognizeFormulaLatex;
 
   constructor(
@@ -97,11 +149,13 @@ export class FormulaLatexCoordinator {
     options: FormulaLatexCoordinatorOptions = {},
   ) {
     this.platform = options.platform ?? createZoteroFormulaLatexPlatform();
+    this.providerWorkflow = options.providerWorkflow;
     this.recognizer = options.recognize ?? recognizeFormulaLatex;
-    this.getApiKey =
-      options.getApiKey ?? (() => getPref("siliconFlowApiKey") ?? "");
-    this.isAutoEnabled =
-      options.isAutoRecognitionEnabled ?? isAutoRecognitionEnabled;
+    // Production code supplies ProviderWorkflow and its credential store.
+    // The legacy recognizer remains injectable for focused compatibility
+    // tests, but it must never fall back to a plaintext preference.
+    this.getApiKey = options.getApiKey ?? (() => "");
+    this.isAutoEnabled = options.isAutoRecognitionEnabled ?? (() => false);
   }
 
   public subscribe(listener: FormulaLatexListener): () => void {
@@ -141,6 +195,9 @@ export class FormulaLatexCoordinator {
   public async recognizeStoredFormulae(
     onProgress: (progress: FormulaLatexBatchProgress) => void = () => {},
     signal?: AbortSignal,
+    confirmRequests?: (
+      disclosure: FormulaLatexBatchDisclosure,
+    ) => boolean | Promise<boolean>,
   ): Promise<FormulaLatexBatchSummary> {
     throwIfAborted(signal);
     throwIfAborted(this.lifecycleController.signal);
@@ -154,46 +211,29 @@ export class FormulaLatexCoordinator {
     const targets = await this.listStoredFormulaeWithoutLatex(signal);
     throwIfAborted(signal);
     throwIfAborted(this.lifecycleController.signal);
-    const summary: FormulaLatexBatchSummary = {
-      failed: 0,
-      succeeded: 0,
-      total: targets.length,
-    };
-    this.reportBatchProgress(onProgress, {
-      completed: 0,
-      ...summary,
-      phase: "recognizing",
+    return this.recognizeResolvedBatch(targets, {
+      confirmRequests,
+      onProgress,
+      signal,
     });
-    let nextIndex = 0;
-    const workers = Array.from(
-      { length: Math.min(FORMULA_REQUEST_CONCURRENCY, targets.length) },
-      async () => {
-        while (nextIndex < targets.length) {
-          throwIfAborted(signal);
-          const target = targets[nextIndex++];
-          try {
-            await this.recognize(target.item, target.result, { signal });
-            throwIfAborted(signal);
-            summary.succeeded++;
-          } catch (error) {
-            if (signal?.aborted || isCancellationError(error)) {
-              throw new OperationCancelledError();
-            }
-            summary.failed++;
-            this.platform.logError(toError(error));
-          }
-          this.reportBatchProgress(onProgress, {
-            completed: summary.succeeded + summary.failed,
-            ...summary,
-            phase: "recognizing",
-          });
-        }
-      },
-    );
-    await Promise.all(workers);
+  }
+
+  public async recognizeStoredFormulaTargets(
+    requested: readonly FormulaBatchTarget[],
+    options: FormulaLatexSelectedBatchOptions = {},
+  ): Promise<FormulaLatexBatchSummary> {
+    const { onProgress = () => {}, signal } = options;
     throwIfAborted(signal);
     throwIfAborted(this.lifecycleController.signal);
-    return summary;
+    this.reportBatchProgress(onProgress, {
+      completed: 0,
+      failed: 0,
+      phase: "scanning",
+      succeeded: 0,
+      total: 0,
+    });
+    const targets = await this.resolveStoredFormulaTargets(requested, signal);
+    return this.recognizeResolvedBatch(targets, options);
   }
 
   public async recognize(
@@ -215,6 +255,7 @@ export class FormulaLatexCoordinator {
         result,
         requestKey,
         options.force === true,
+        options.profileID,
       );
     }
     return this.waitForRecognition(active, options.signal);
@@ -257,6 +298,7 @@ export class FormulaLatexCoordinator {
     result: StoredFigureResult,
     requestKey: string,
     force: boolean,
+    profileID?: string,
   ): ActiveFormulaRecognition {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -270,6 +312,7 @@ export class FormulaLatexCoordinator {
       force,
       result.latex ?? null,
       controller.signal,
+      profileID,
     );
     const promise = operation.finally(() => {
       this.lifecycleController.signal.removeEventListener("abort", abort);
@@ -296,6 +339,7 @@ export class FormulaLatexCoordinator {
     force: boolean,
     expectedLatex: string | null,
     signal: AbortSignal,
+    profileID?: string,
   ): Promise<StoredFigureResult> {
     let release: (() => void) | undefined;
     try {
@@ -311,17 +355,20 @@ export class FormulaLatexCoordinator {
         throw new Error("Formula LaTeX changed during recognition");
       }
       throwIfAborted(signal);
-      const latex = await this.recognizer(input.image, this.getApiKey(), {
-        signal,
-      });
-      throwIfAborted(signal);
-      const updated = await this.resultStore.updateFormulaLatex(
-        item,
-        result.id,
-        latex,
-        input.imageIdentity,
-        expectedLatex,
-      );
+      const updated = this.providerWorkflow
+        ? (
+            await this.providerWorkflow.recognizeInput(item, result.id, input, {
+              ...(profileID ? { profileID } : {}),
+              signal,
+            })
+          ).result
+        : await this.runLegacyRecognition(
+            item,
+            result.id,
+            input,
+            expectedLatex,
+            signal,
+          );
       if (!updated) throw new Error("Formula result no longer exists");
       this.notify(item, updated);
       return updated;
@@ -333,6 +380,35 @@ export class FormulaLatexCoordinator {
     } finally {
       release?.();
     }
+  }
+
+  private async runLegacyRecognition(
+    item: Zotero.Item,
+    resultID: string,
+    input: FormulaRecognitionInput,
+    expectedLatex: string | null,
+    signal: AbortSignal,
+  ): Promise<StoredFigureResult | undefined> {
+    const latex = await this.recognizer(input.image, this.getApiKey(), {
+      signal,
+    });
+    throwIfAborted(signal);
+    return this.resultStore.appendFormulaCandidate
+      ? (
+          await this.resultStore.appendFormulaCandidate(item, resultID, {
+            expectedImageIdentity: input.imageIdentity,
+            expectedRevision: input.caseRevision,
+            latex,
+            source: "recognition",
+          })
+        )?.result
+      : this.resultStore.updateFormulaLatex(
+          item,
+          resultID,
+          latex,
+          input.imageIdentity,
+          expectedLatex,
+        );
   }
 
   private waitForRecognition(
@@ -423,6 +499,141 @@ export class FormulaLatexCoordinator {
     return targets;
   }
 
+  private async resolveStoredFormulaTargets(
+    requested: readonly FormulaBatchTarget[],
+    signal?: AbortSignal,
+  ): Promise<Array<{ item: Zotero.Item; result: StoredFigureResult }>> {
+    const targets: Array<{ item: Zotero.Item; result: StoredFigureResult }> =
+      [];
+    const unique = new Map<string, FormulaBatchTarget>();
+    for (const target of requested) {
+      const key = `${target.libraryID}:${target.attachmentKey}:${target.resultID}`;
+      if (!unique.has(key)) unique.set(key, target);
+    }
+    const attachments = new Map<
+      string,
+      Promise<{ item: Zotero.Item; results: StoredFigureResult[] } | undefined>
+    >();
+    for (const target of unique.values()) {
+      throwIfAborted(signal);
+      throwIfAborted(this.lifecycleController.signal);
+      const attachmentKey = `${target.libraryID}:${target.attachmentKey}`;
+      let pending = attachments.get(attachmentKey);
+      if (!pending) {
+        pending = this.loadStoredFormulaAttachment(target, signal);
+        attachments.set(attachmentKey, pending);
+      }
+      const loaded = await pending;
+      if (!loaded) continue;
+      const result = loaded.results.find(({ id }) => id === target.resultID);
+      if (result?.kind === "formula" && !result.latex) {
+        targets.push({ item: loaded.item, result });
+      }
+    }
+    return targets;
+  }
+
+  private async loadStoredFormulaAttachment(
+    target: FormulaBatchTarget,
+    signal?: AbortSignal,
+  ): Promise<{ item: Zotero.Item; results: StoredFigureResult[] } | undefined> {
+    try {
+      const item = await this.platform.getAttachment(
+        target.libraryID,
+        target.attachmentKey,
+      );
+      throwIfAborted(signal);
+      throwIfAborted(this.lifecycleController.signal);
+      if (!item || !item.isPDFAttachment()) return undefined;
+      const results = await this.resultStore.list(item);
+      throwIfAborted(signal);
+      throwIfAborted(this.lifecycleController.signal);
+      return { item, results };
+    } catch (error) {
+      if (
+        signal?.aborted ||
+        this.lifecycleController.signal.aborted ||
+        isCancellationError(error)
+      ) {
+        throw new OperationCancelledError();
+      }
+      this.platform.logError(toError(error));
+      return undefined;
+    }
+  }
+
+  private async recognizeResolvedBatch(
+    targets: readonly { item: Zotero.Item; result: StoredFigureResult }[],
+    options: FormulaLatexSelectedBatchOptions,
+  ): Promise<FormulaLatexBatchSummary> {
+    const {
+      confirmRequests,
+      onProgress = () => {},
+      profileID,
+      signal,
+    } = options;
+    if (
+      targets.length > 0 &&
+      confirmRequests &&
+      !(await confirmRequests({ total: targets.length }))
+    ) {
+      throw new OperationCancelledError();
+    }
+    throwIfAborted(signal);
+    throwIfAborted(this.lifecycleController.signal);
+    const summary: FormulaLatexBatchSummary = {
+      failed: 0,
+      succeeded: 0,
+      total: targets.length,
+    };
+    this.reportBatchProgress(onProgress, {
+      completed: 0,
+      ...summary,
+      phase: "recognizing",
+    });
+    let nextIndex = 0;
+    const workers = Array.from(
+      { length: Math.min(FORMULA_REQUEST_CONCURRENCY, targets.length) },
+      async () => {
+        while (nextIndex < targets.length) {
+          throwIfAborted(signal);
+          const target = targets[nextIndex++];
+          try {
+            await this.recognize(target.item, target.result, {
+              ...(profileID ? { profileID } : {}),
+              signal,
+            });
+            throwIfAborted(signal);
+            summary.succeeded++;
+          } catch (error) {
+            if (signal?.aborted || isCancellationError(error)) {
+              throw new OperationCancelledError();
+            }
+            summary.failed++;
+            const failure = normalizeBatchFailure(error);
+            if (!summary.representativeFailure) {
+              summary.representativeFailure = failure;
+            }
+            // Per-item provider failures may originate outside our adapters.
+            // Log only the same normalized message that is safe for the UI;
+            // never forward an arbitrary error message that could contain a
+            // credential, response body, Authorization header, or image data.
+            this.platform.logError(createBatchFailureError(failure));
+          }
+          this.reportBatchProgress(onProgress, {
+            completed: summary.succeeded + summary.failed,
+            ...summary,
+            phase: "recognizing",
+          });
+        }
+      },
+    );
+    await Promise.all(workers);
+    throwIfAborted(signal);
+    throwIfAborted(this.lifecycleController.signal);
+    return summary;
+  }
+
   private reportBatchProgress(
     listener: (progress: FormulaLatexBatchProgress) => void,
     progress: FormulaLatexBatchProgress,
@@ -450,14 +661,53 @@ export class FormulaLatexCoordinator {
   }
 }
 
-function isAutoRecognitionEnabled(): boolean {
-  return (
-    getPref("autoRecognizeFormula") === true &&
-    getPref("siliconFlowApiKeyValidated") === true &&
-    Boolean(getPref("siliconFlowApiKey")?.trim())
-  );
-}
-
 function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value));
+}
+
+function normalizeBatchFailure(error: unknown): FormulaLatexBatchFailure {
+  if (
+    error instanceof FormulaProviderError &&
+    isFormulaProviderErrorCode(error.code)
+  ) {
+    // Resolve the stable code through the closed message catalog instead of
+    // trusting either mutable property on an externally thrown Error.
+    return {
+      code: error.code,
+      message: getFormulaProviderErrorMessage(error.code),
+    };
+  }
+  if (error instanceof FormulaLatexServiceError) {
+    switch (error.code) {
+      case "missing-key":
+        return providerBatchFailure("missing-credential");
+      case "invalid-response":
+        return providerBatchFailure("invalid-response");
+      case "timeout":
+        return providerBatchFailure("timeout");
+      case "network":
+        return providerBatchFailure("network");
+      case "http":
+        return providerBatchFailure("http");
+    }
+  }
+  return {
+    code: "recognition-failed",
+    message: "Formula recognition failed",
+  };
+}
+
+function providerBatchFailure(
+  code: FormulaProviderErrorCode,
+): FormulaLatexBatchFailure {
+  return {
+    code,
+    message: getFormulaProviderErrorMessage(code),
+  };
+}
+
+function createBatchFailureError(failure: FormulaLatexBatchFailure): Error {
+  const error = new Error(failure.message);
+  error.name = "FormulaLatexBatchError";
+  return error;
 }

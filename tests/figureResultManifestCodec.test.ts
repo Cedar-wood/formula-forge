@@ -172,7 +172,7 @@ test("drops malformed optional metadata without discarding valid results", () =>
   assert.equal(decoded.updatedAt, "");
 });
 
-test("round-trips current formula LaTeX and rejects invalid values", () => {
+test("detaches current formula LaTeX while decoding schema 6 values", () => {
   const result = makeFormulaResult();
   const manifest = createFigureResultManifest({
     ...owner,
@@ -181,9 +181,19 @@ test("round-trips current formula LaTeX and rejects invalid values", () => {
     translations: {},
     updatedAt: "",
   });
+  assert.equal(manifest.results[0].latex, undefined);
   assert.equal(
     decodeFigureResultManifest(serializeFigureResultManifest(manifest), owner)
       .results[0].latex,
+    undefined,
+  );
+  const schema6 = {
+    ...manifest,
+    results: [{ ...result, latex: "\\sum_{i=1}^n x_i" }],
+    schemaVersion: 6,
+  };
+  assert.equal(
+    decodeFigureResultManifest(JSON.stringify(schema6), owner).results[0].latex,
     "\\sum_{i=1}^n x_i",
   );
   for (const latex of ["", "   ", 42, null]) {
@@ -191,7 +201,7 @@ test("round-trips current formula LaTeX and rejects invalid values", () => {
       () =>
         decodeFigureResultManifest(
           JSON.stringify({
-            ...manifest,
+            ...schema6,
             results: [{ ...result, latex }],
           }),
           owner,
@@ -216,7 +226,7 @@ test("rejects invalid schema structures and future manifests", () => {
     analysisIdentity: identity,
     imageCache: {},
     results: [result],
-    schemaVersion: 6,
+    schemaVersion: 7,
     translations: {},
     updatedAt: "",
   };
@@ -316,10 +326,10 @@ test("rejects invalid schema structures and future manifests", () => {
   assert.throws(
     () =>
       decodeFigureResultManifest(
-        JSON.stringify({ ...base, schemaVersion: 7 }),
+        JSON.stringify({ ...base, schemaVersion: 8 }),
         owner,
       ),
-    /schema 7 is newer than supported schema 6/,
+    /schema 8 is newer than supported schema 7/,
   );
 });
 

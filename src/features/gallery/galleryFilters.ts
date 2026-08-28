@@ -105,6 +105,47 @@ export function matchesGalleryKeyword(
     .includes(normalizedKeyword);
 }
 
+export function filterGalleryEntriesByDocumentSearch(
+  entries: readonly FigureGalleryEntry[],
+  query: string,
+): FigureGalleryEntry[] {
+  const terms = normalizeDocumentSearchTerms(query);
+  if (!terms.length) return [...entries];
+  return entries.filter((entry) =>
+    matchesGalleryDocumentSearchTerms(entry, terms),
+  );
+}
+
+export function matchesGalleryDocumentSearch(
+  entry: FigureGalleryEntry,
+  query: string,
+): boolean {
+  return matchesGalleryDocumentSearchTerms(
+    entry,
+    normalizeDocumentSearchTerms(query),
+  );
+}
+
+function matchesGalleryDocumentSearchTerms(
+  entry: FigureGalleryEntry,
+  terms: readonly string[],
+): boolean {
+  if (!terms.length) return true;
+  const searchable = [
+    entry.documentTitle,
+    entry.attachmentTitle,
+    entry.year,
+    ...(entry.creatorNames ?? []),
+  ]
+    .join("\n")
+    .toLocaleLowerCase();
+  return terms.every((term) => searchable.includes(term));
+}
+
+function normalizeDocumentSearchTerms(query: string): string[] {
+  return query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+}
+
 export function formatGalleryOptionLabel(label: string, count: number): string {
   return `${label} (${count})`;
 }

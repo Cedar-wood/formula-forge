@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="color-scheme" content="light dark" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title data-l10n-id="gallery-title">PDF Figure Library</title>
+    <title data-l10n-id="gallery-title">Formula Forge Library</title>
     <link rel="localization" href="__addonRef__-addon.ftl" />
     <link rel="stylesheet" href="chrome://zotero-platform/content/zotero.css" />
     <link rel="stylesheet" href="gallery.css?v=__buildTimestamp__" />
@@ -19,6 +19,12 @@
   <body>
     <header id="filter-toolbar" class="gallery-toolbar">
       <div id="gallery-filter-controls" class="gallery-filters">
+        <strong
+          class="gallery-toolbar-section-heading"
+          data-l10n-id="gallery-filters-heading"
+        >
+          Filter results
+        </strong>
         <label class="gallery-field gallery-field-document">
           <span data-l10n-id="gallery-filter-document">Document</span>
           <select id="document-filter"></select>
@@ -59,24 +65,71 @@
         </label>
         <div class="gallery-summary">
           <span id="result-count" aria-live="polite"></span>
-          <button
-            id="refresh"
-            class="gallery-icon-button"
-            type="button"
-            data-l10n-id="gallery-refresh"
-          >
-            <span aria-hidden="true">&#x21bb;</span>
-          </button>
         </div>
-        <div id="gallery-scale-control" class="gallery-scale-control">
+        <div
+          class="gallery-filter-actions"
+          role="group"
+          data-l10n-id="gallery-filter-actions"
+        >
+          <div id="gallery-scale-control" class="gallery-scale-control">
+            <button
+              id="gallery-scale-toggle"
+              class="gallery-icon-button gallery-scale-toggle"
+              type="button"
+              aria-expanded="false"
+              aria-controls="gallery-scale-popover"
+              aria-haspopup="dialog"
+              data-l10n-id="gallery-scale-toggle"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-4-4M11 8v6M8 11h6" />
+              </svg>
+            </button>
+            <div
+              id="gallery-scale-popover"
+              class="gallery-scale-popover"
+              hidden
+              role="dialog"
+              aria-labelledby="gallery-scale-label"
+            >
+              <label class="gallery-scale-label" for="gallery-scale-range">
+                <span
+                  id="gallery-scale-label"
+                  data-l10n-id="gallery-scale-label"
+                >
+                  Image size
+                </span>
+                <output id="gallery-scale-value" for="gallery-scale-range">
+                  100%
+                </output>
+              </label>
+              <input
+                id="gallery-scale-range"
+                type="range"
+                min="50"
+                max="200"
+                step="10"
+                value="100"
+                data-l10n-id="gallery-scale-range"
+              />
+            </div>
+          </div>
           <button
-            id="gallery-scale-toggle"
-            class="gallery-icon-button gallery-scale-toggle"
+            id="reset-filters"
+            class="gallery-icon-button gallery-reset-filters"
             type="button"
-            aria-expanded="false"
-            aria-controls="gallery-scale-popover"
-            aria-haspopup="dialog"
-            data-l10n-id="gallery-scale-toggle"
+            data-l10n-id="gallery-reset-filters"
           >
             <svg
               width="16"
@@ -89,103 +142,151 @@
               stroke-linejoin="round"
               aria-hidden="true"
             >
-              <circle cx="11" cy="11" r="7" />
-              <path d="m20 20-4-4M11 8v6M8 11h6" />
+              <path d="M3 4h18l-7 8v5l-4 3v-8z" />
+              <path d="m16 16 5 5m0-5-5 5" />
             </svg>
           </button>
-          <div
-            id="gallery-scale-popover"
-            class="gallery-scale-popover"
-            hidden
-            role="dialog"
-            aria-labelledby="gallery-scale-label"
+          <button
+            id="refresh"
+            class="gallery-icon-button gallery-refresh-results"
+            type="button"
+            data-l10n-id="gallery-refresh"
           >
-            <label class="gallery-scale-label" for="gallery-scale-range">
-              <span id="gallery-scale-label" data-l10n-id="gallery-scale-label">
-                Image size
-              </span>
-              <output id="gallery-scale-value" for="gallery-scale-range">
-                100%
-              </output>
-            </label>
-            <input
-              id="gallery-scale-range"
-              type="range"
-              min="50"
-              max="200"
-              step="10"
-              value="100"
-              data-l10n-id="gallery-scale-range"
-            />
-          </div>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20 6v5h-5" />
+              <path d="M4 18v-5h5" />
+              <path d="M18.5 9a7 7 0 0 0-12-2L4 11" />
+              <path d="m20 13-2.5 4a7 7 0 0 1-12-2" />
+            </svg>
+          </button>
+          <button
+            id="layout-mode-toggle"
+            class="gallery-icon-button gallery-layout-mode-toggle"
+            type="button"
+            aria-pressed="false"
+            data-l10n-id="gallery-view-switch-to-documents"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3" y="4" width="7" height="16" rx="1" />
+              <rect x="14" y="4" width="7" height="16" rx="1" />
+              <path d="M6 8h1M6 12h1M17 8h1M17 12h1" />
+            </svg>
+          </button>
+          <button
+            id="toolbar-toggle"
+            class="gallery-icon-button gallery-toolbar-toggle"
+            type="button"
+            aria-expanded="true"
+            aria-controls="gallery-filter-controls"
+            data-l10n-id="gallery-toolbar-collapse"
+          >
+            <svg
+              class="gallery-toolbar-toggle-icon"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
         </div>
-        <button
-          id="reset-filters"
-          class="gallery-icon-button gallery-reset-filters"
-          type="button"
-          data-l10n-id="gallery-reset-filters"
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
+      </div>
+      <div
+        id="formula-selection-bar"
+        class="gallery-formula-selection"
+        hidden
+        aria-live="polite"
+      >
+        <div class="gallery-selection-overview">
+          <label class="gallery-formula-select-all">
+            <input id="formula-select-all" type="checkbox" />
+            <span data-l10n-id="gallery-select-current-range">
+              Select all results in the current range
+            </span>
+          </label>
+          <span
+            id="formula-selection-count"
+            class="gallery-formula-selection-count"
+            data-l10n-id="gallery-formula-selection-count"
+            data-l10n-args='{ "count": 0, "current": 0 }'
           >
-            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-            <path d="M3 3v5h5" />
-          </svg>
-        </button>
-        <button
-          id="layout-mode-toggle"
-          class="gallery-icon-button gallery-layout-mode-toggle"
-          type="button"
-          aria-pressed="false"
-          data-l10n-id="gallery-view-switch-to-documents"
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
+            0 selected
+          </span>
+        </div>
+        <div class="gallery-selection-export-actions">
+          <button
+            id="gallery-export-selected"
+            class="gallery-formula-export"
+            type="button"
+            disabled
+            data-l10n-id="gallery-export-selected"
           >
-            <rect x="3" y="4" width="7" height="16" rx="1" />
-            <rect x="14" y="4" width="7" height="16" rx="1" />
-            <path d="M6 8h1M6 12h1M17 8h1M17 12h1" />
-          </svg>
-        </button>
-        <button
-          id="toolbar-toggle"
-          class="gallery-icon-button gallery-toolbar-toggle"
-          type="button"
-          aria-expanded="true"
-          aria-controls="gallery-filter-controls"
-          data-l10n-id="gallery-toolbar-collapse"
-        >
-          <svg
-            class="gallery-toolbar-toggle-icon"
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
+            Export selected as ZIP
+          </button>
+        </div>
+        <div class="gallery-selection-recognition-actions">
+          <strong
+            class="gallery-selection-action-heading"
+            data-l10n-id="gallery-recognition-heading"
           >
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-        </button>
+            Formula recognition
+          </strong>
+          <select
+            id="formula-provider-profile"
+            class="gallery-formula-provider-profile"
+            data-l10n-id="gallery-formula-provider-profile"
+            aria-label="Formula recognition profile"
+          ></select>
+          <button
+            id="formula-recognize-selected"
+            class="gallery-formula-recognize"
+            type="button"
+            disabled
+            data-l10n-id="gallery-formula-recognize-selected"
+          >
+            Recognize selected
+          </button>
+          <button
+            id="formula-recognition-cancel"
+            class="gallery-formula-cancel"
+            type="button"
+            hidden
+            data-l10n-id="gallery-formula-recognition-cancel"
+          >
+            Cancel
+          </button>
+        </div>
+        <span
+          id="formula-recognition-status"
+          class="gallery-formula-recognition-status"
+          role="status"
+        ></span>
       </div>
     </header>
 
@@ -197,7 +298,36 @@
           Loading figure index...
         </p>
       </section>
-      <section id="gallery-grid" class="gallery-grid" hidden></section>
+      <div id="gallery-workspace" class="gallery-workspace" hidden>
+        <aside
+          id="document-tree-panel"
+          class="gallery-document-tree-panel"
+          aria-labelledby="document-tree-heading"
+        >
+          <div class="gallery-document-tree-header">
+            <h1 id="document-tree-heading" data-l10n-id="gallery-tree-heading">
+              Documents
+            </h1>
+            <span id="document-tree-summary"></span>
+          </div>
+          <div class="gallery-document-tree-search">
+            <input
+              id="document-tree-search"
+              type="search"
+              placeholder="Search documents, authors, years or PDFs"
+              aria-label="Search documents, authors, years or PDF attachments"
+              data-l10n-id="gallery-tree-search"
+            />
+          </div>
+          <nav
+            id="document-tree"
+            class="gallery-document-tree"
+            data-l10n-id="gallery-tree-label"
+            aria-label="Documents, PDF attachments and pages"
+          ></nav>
+        </aside>
+        <section id="gallery-grid" class="gallery-grid"></section>
+      </div>
     </main>
   </body>
 </html>

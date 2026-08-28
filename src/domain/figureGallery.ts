@@ -1,4 +1,5 @@
 import type { FigureResultKind } from "./figureResults";
+import type { FormulaCaseStatus } from "./formulaCases";
 import type { Rect } from "./layout";
 
 export interface FigureGalleryLibrary {
@@ -8,26 +9,53 @@ export interface FigureGalleryLibrary {
 
 export interface FigureGalleryEntry {
   attachmentID: number;
+  attachmentKey: string;
+  attachmentTitle: string;
   collectionIDs: number[];
   collectionNames: string[];
   comment: string;
+  creatorNames?: string[];
   documentItemID: number;
+  documentItemKey: string;
   documentTitle: string;
+  formulaHumanApproved?: boolean;
+  formulaStatus?: FormulaCaseStatus;
   id: string;
+  imageBytes: number;
   kind: FigureResultKind;
   latex?: string;
   libraryID: number;
+  paperReference?: string;
   pageIndex: number;
   pageLabel: string;
   rect: Rect;
+  resultID: string;
   tag: string;
   year: string;
+}
+
+export function getFigureGalleryFormulaDisplayStatus(
+  entry: Pick<
+    FigureGalleryEntry,
+    "formulaHumanApproved" | "formulaStatus" | "latex"
+  >,
+): FormulaCaseStatus {
+  if (entry.formulaStatus) return entry.formulaStatus;
+  if (entry.formulaHumanApproved) return "approved";
+  return entry.latex ? "provisional" : "unrecognized";
 }
 
 export interface FigureGallerySnapshot {
   entries: FigureGalleryEntry[];
   generatedAt: string;
   libraryID: number;
+}
+
+export interface FigureGalleryFormulaUpdate {
+  entryID: string;
+  formulaHumanApproved: boolean;
+  formulaStatus: FormulaCaseStatus;
+  latex?: string;
 }
 
 export interface FigureGalleryImage {
@@ -40,7 +68,104 @@ export interface FigureGalleryBootstrap {
   libraries: FigureGalleryLibrary[];
 }
 
-export type FigureGalleryViewMode = "waterfall" | "document-columns";
+export type FigureGalleryViewMode =
+  | "document-tree"
+  | "waterfall"
+  | "document-columns";
+
+export interface FigureGalleryTreePage {
+  entries: FigureGalleryEntry[];
+  pageIndex: number;
+  pageLabel: string;
+}
+
+export interface FigureGalleryTreeAttachment {
+  attachmentID: number;
+  attachmentKey: string;
+  attachmentTitle: string;
+  entries: FigureGalleryEntry[];
+  pages: FigureGalleryTreePage[];
+}
+
+export interface FigureGalleryTreeDocument {
+  documentItemID: number;
+  documentItemKey: string;
+  documentTitle: string;
+  entries: FigureGalleryEntry[];
+  id: string;
+  libraryID: number;
+  attachments: FigureGalleryTreeAttachment[];
+}
+
+export function groupFigureGalleryEntriesByDocument(
+  entries: readonly FigureGalleryEntry[],
+): FigureGalleryTreeDocument[] {
+  const documents = new Map<string, FigureGalleryTreeDocument>();
+  for (const entry of entries) {
+    const documentID = `${entry.libraryID}:${entry.documentItemKey}`;
+    let documentGroup = documents.get(documentID);
+    if (!documentGroup) {
+      documentGroup = {
+        attachments: [],
+        documentItemID: entry.documentItemID,
+        documentItemKey: entry.documentItemKey,
+        documentTitle: entry.documentTitle,
+        entries: [],
+        id: documentID,
+        libraryID: entry.libraryID,
+      };
+      documents.set(documentID, documentGroup);
+    }
+    documentGroup.entries.push(entry);
+    let attachment = documentGroup.attachments.find(
+      ({ attachmentKey }) => attachmentKey === entry.attachmentKey,
+    );
+    if (!attachment) {
+      attachment = {
+        attachmentID: entry.attachmentID,
+        attachmentKey: entry.attachmentKey,
+        attachmentTitle: entry.attachmentTitle,
+        entries: [],
+        pages: [],
+      };
+      documentGroup.attachments.push(attachment);
+    }
+    attachment.entries.push(entry);
+    let page = attachment.pages.find(
+      ({ pageIndex }) => pageIndex === entry.pageIndex,
+    );
+    if (!page) {
+      page = {
+        entries: [],
+        pageIndex: entry.pageIndex,
+        pageLabel: entry.pageLabel,
+      };
+      attachment.pages.push(page);
+    }
+    page.entries.push(entry);
+  }
+  return [...documents.values()]
+    .sort(
+      (first, second) =>
+        first.documentTitle.localeCompare(second.documentTitle) ||
+        first.id.localeCompare(second.id),
+    )
+    .map((documentGroup) => ({
+      ...documentGroup,
+      attachments: documentGroup.attachments
+        .sort(
+          (first, second) =>
+            first.attachmentTitle.localeCompare(second.attachmentTitle) ||
+            first.attachmentKey.localeCompare(second.attachmentKey),
+        )
+        .map((attachment) => ({
+          ...attachment,
+          pages: attachment.pages.sort(
+            (first, second) => first.pageIndex - second.pageIndex,
+          ),
+        })),
+    }));
+}
 
 export interface FigureGalleryComparisonCell {
   entryIDs: string[];

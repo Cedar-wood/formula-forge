@@ -1,6 +1,8 @@
 addon/chrome/content/models/
 addon/chrome/content/transformers/
 build/
+apps/desktop/dist/
+apps/*/build/
 logs/
 node_modules/
 package-lock.json

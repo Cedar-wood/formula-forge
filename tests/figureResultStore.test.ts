@@ -472,7 +472,7 @@ for (const scenario of [
       );
       assert.equal(
         harness.io.exists(
-          `/data/zotero-figure/results/4/ATTACHMENT/images/${getFigureResultID(
+          `/data/formula-forge/results/4/ATTACHMENT/images/${getFigureResultID(
             added,
           )}.png`,
         ),
@@ -885,7 +885,7 @@ test("persists translations in the local manifest by target-language context", a
     const manifest = JSON.parse(
       harness.io.readText(getManifestPath())!,
     ) as Record<string, unknown>;
-    assert.equal(manifest.schemaVersion, 6);
+    assert.equal(manifest.schemaVersion, 7);
     assert.ok(manifest.analysisIdentity);
     assert.ok(manifest.imageCache);
     assert.ok(manifest.translations);
@@ -956,7 +956,7 @@ test("preserves manual captions across repeated analysis without rewriting PNGs"
     const manifest = JSON.parse(harness.io.readText(getManifestPath())!) as {
       schemaVersion: number;
     };
-    assert.equal(manifest.schemaVersion, 6);
+    assert.equal(manifest.schemaVersion, 7);
   } finally {
     harness.restore();
   }
@@ -1114,6 +1114,183 @@ test("persists formula LaTeX, preserves it on cache hits, and clears it after a 
   }
 });
 
+test("appends provisional candidates and protects an approved selection", async () => {
+  const harness = installStoreHarness();
+  const store = new FigureResultStore();
+  const candidate = makeCandidate({
+    comment: "Formula 1",
+    tag: "Formula 1",
+  });
+
+  try {
+    const seeded = await store.reconcilePage(
+      harness.item,
+      0,
+      [candidate],
+      [bytes(1, 2, 3)],
+      "replace-page",
+    );
+    const input = await store.readFormulaRecognitionInput(
+      harness.item,
+      seeded.results[0].id,
+    );
+    const first = await store.appendFormulaCandidate(
+      harness.item,
+      seeded.results[0].id,
+      {
+        candidateId: "candidate-primary",
+        expectedImageIdentity: input!.imageIdentity,
+        expectedRevision: 0,
+        latex: "x^2",
+        source: "recognition",
+      },
+    );
+    assert.equal(first?.formulaCase.status, "provisional");
+    assert.equal(first?.formulaCase.revision, 1);
+    assert.equal(first?.result.latex, "x^2");
+
+    const approved = await store.approveFormulaCandidate(
+      harness.item,
+      seeded.results[0].id,
+      {
+        candidateId: "candidate-primary",
+        expectedImageIdentity: input!.imageIdentity,
+        expectedRevision: 1,
+        reviewId: "review-primary",
+      },
+    );
+    assert.equal(approved?.formulaCase.status, "approved");
+    assert.equal(approved?.formulaCase.revision, 2);
+    assert.equal(approved?.result.latex, "x^2");
+
+    const repeated = await store.appendFormulaCandidate(
+      harness.item,
+      seeded.results[0].id,
+      {
+        candidateId: "candidate-secondary",
+        expectedImageIdentity: input!.imageIdentity,
+        expectedRevision: 2,
+        latex: "x^3",
+        source: "recognition",
+      },
+    );
+    assert.equal(repeated?.formulaCase.status, "approved");
+    assert.equal(repeated?.formulaCase.revision, 3);
+    assert.equal(repeated?.formulaCase.candidates.length, 2);
+    assert.equal(
+      repeated?.formulaCase.selectedCandidateId,
+      "candidate-primary",
+    );
+    assert.equal(repeated?.result.latex, "x^2");
+    assert.equal((await store.list(harness.item))[0].latex, "x^2");
+
+    await assert.rejects(
+      store.appendFormulaCandidate(harness.item, seeded.results[0].id, {
+        candidateId: "candidate-stale",
+        expectedImageIdentity: input!.imageIdentity,
+        expectedRevision: 2,
+        latex: "stale",
+        source: "recognition",
+      }),
+      /case changed/,
+    );
+  } finally {
+    harness.restore();
+  }
+});
+
+test("migrates schema 6 LaTeX to one idempotent legacy case", async () => {
+  const harness = installStoreHarness();
+  const store = new FigureResultStore();
+  const candidate = makeCandidate({
+    comment: "Formula 1",
+    tag: "Formula 1",
+  });
+
+  try {
+    const seeded = await store.reconcilePage(
+      harness.item,
+      0,
+      [candidate],
+      [bytes(1)],
+      "replace-page",
+    );
+    const manifest = JSON.parse(harness.io.readText(getManifestPath())!) as {
+      results: Array<{ latex?: string }>;
+      schemaVersion: number;
+    };
+    manifest.schemaVersion = 6;
+    manifest.results[0].latex = "\\sum_{i=1}^n x_i";
+    harness.io.writeText(getManifestPath(), JSON.stringify(manifest));
+
+    assert.equal(
+      (await store.list(harness.item))[0].latex,
+      "\\sum_{i=1}^n x_i",
+    );
+    const formulaCase = await store.readFormulaCase(
+      harness.item,
+      seeded.results[0].id,
+    );
+    assert.equal(formulaCase?.status, "provisional");
+    assert.equal(formulaCase?.revision, 1);
+    assert.equal(formulaCase?.candidates.length, 1);
+    assert.equal(formulaCase?.candidates[0].source, "legacy");
+    assert.equal(formulaCase?.candidates[0].latex, "\\sum_{i=1}^n x_i");
+    const formulaRecords = await store.listFormulaCases(harness.item);
+    assert.equal(formulaRecords.length, 1);
+    assert.equal(formulaRecords[0].result.id, seeded.results[0].id);
+    assert.equal(formulaRecords[0].formulaCase.revision, 1);
+    const upgraded = JSON.parse(harness.io.readText(getManifestPath())!) as {
+      results: Array<{ latex?: string }>;
+      schemaVersion: number;
+    };
+    assert.equal(upgraded.schemaVersion, 7);
+    assert.equal(upgraded.results[0].latex, undefined);
+
+    await store.list(harness.item);
+    const repeated = JSON.parse(
+      harness.io.readText(getFormulaCasePath(seeded.results[0].id))!,
+    ) as { candidates: unknown[]; revision: number };
+    assert.equal(repeated.candidates.length, 1);
+    assert.equal(repeated.revision, 1);
+  } finally {
+    harness.restore();
+  }
+});
+
+test("projects an unrecognized formula case without writing a case file", async () => {
+  const harness = installStoreHarness();
+  const store = new FigureResultStore();
+  try {
+    const seeded = await store.reconcilePage(
+      harness.item,
+      0,
+      [makeCandidate({ comment: "(1)", tag: "Formula 1" })],
+      [bytes(1, 2, 3)],
+      "replace-page",
+    );
+    const resultID = seeded.results[0].id;
+    const casePath = getFormulaCasePath(resultID);
+    assert.equal(harness.io.exists(casePath), false);
+
+    const records = await store.listFormulaCases(harness.item);
+
+    assert.equal(records.length, 1);
+    assert.equal(records[0].result.id, resultID);
+    assert.equal(records[0].result.latex, undefined);
+    assert.equal(records[0].formulaCase.status, "unrecognized");
+    assert.equal(records[0].formulaCase.revision, 0);
+    assert.deepEqual(records[0].formulaCase.candidates, []);
+    assert.equal(harness.io.exists(casePath), false);
+    assert.equal(
+      await store.readFormulaCase(harness.item, resultID),
+      undefined,
+    );
+  } finally {
+    harness.restore();
+  }
+});
+
 test("rejects empty LaTeX and LaTeX updates for non-formula results", async () => {
   const harness = installStoreHarness();
   const store = new FigureResultStore();
@@ -1209,7 +1386,7 @@ test("migrates schema v1 without losing results or images", async () => {
     const upgraded = JSON.parse(harness.io.readText(getManifestPath())!) as {
       schemaVersion: number;
     };
-    assert.equal(upgraded.schemaVersion, 6);
+    assert.equal(upgraded.schemaVersion, 7);
 
     harness.io.operations.writes.length = 0;
     await store.reconcilePage(
@@ -1274,7 +1451,7 @@ test("migrates schema v2 translations and rebuilds missing image metadata", asyn
       imageCache?: unknown;
       schemaVersion: number;
     };
-    assert.equal(upgraded.schemaVersion, 6);
+    assert.equal(upgraded.schemaVersion, 7);
     assert.ok(upgraded.imageCache);
     assert.equal(
       (await store.getCachedTranslations(harness.item, contextKey)).get(
@@ -1449,19 +1626,23 @@ test("discovers only attachment result directories with manifests", async () => 
   const store = new FigureResultStore();
   try {
     harness.io.writeText(
-      "/data/zotero-figure/results/4/B_ATTACHMENT/manifest.json",
+      "/data/formula-forge/results/4/B_ATTACHMENT/manifest.json",
       "{}",
     );
     harness.io.writeText(
-      "/data/zotero-figure/results/4/A_ATTACHMENT/manifest.json",
+      "/data/formula-forge/results/4/A_ATTACHMENT/manifest.json",
       "{}",
     );
     harness.io.writeText(
-      "/data/zotero-figure/results/4/NO_MANIFEST/images/result.png",
+      "/data/formula-forge/results/4/NO_MANIFEST/images/result.png",
       "not-an-image",
     );
     harness.io.writeText(
-      "/data/zotero-figure/results/4/invalid.key/manifest.json",
+      "/data/formula-forge/results/4/invalid.key/manifest.json",
+      "{}",
+    );
+    harness.io.writeText(
+      "/data/zotero-figure/results/4/ORIGINAL_ADDON/manifest.json",
       "{}",
     );
 
@@ -1514,7 +1695,11 @@ function bytes(...values: number[]): ArrayBuffer {
 }
 
 function getManifestPath(): string {
-  return "/data/zotero-figure/results/4/ATTACHMENT/manifest.json";
+  return "/data/formula-forge/results/4/ATTACHMENT/manifest.json";
+}
+
+function getFormulaCasePath(resultID: string): string {
+  return `/data/formula-forge/results/4/ATTACHMENT/formula-cases/${resultID}.json`;
 }
 
 function deferred<Value>(): {

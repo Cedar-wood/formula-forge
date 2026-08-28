@@ -40,7 +40,7 @@ test("persists the gallery mode and comparison layout in Zotero preferences", ()
   };
 
   try {
-    assert.equal(getFigureGalleryViewMode(), "waterfall");
+    assert.equal(getFigureGalleryViewMode(), "document-tree");
     setFigureGalleryViewMode("document-columns");
     assert.equal(getFigureGalleryViewMode(), "document-columns");
 
@@ -116,7 +116,7 @@ test("ignores malformed comparison layout preferences", () => {
     },
   } as unknown as typeof Zotero;
   try {
-    assert.equal(getFigureGalleryViewMode(), "waterfall");
+    assert.equal(getFigureGalleryViewMode(), "document-tree");
     assert.equal(getFigureGalleryComparisonLayout(1), undefined);
   } finally {
     globalThis.Zotero = previousZotero;

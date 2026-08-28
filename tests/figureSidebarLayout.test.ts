@@ -45,35 +45,41 @@ const controllerSource = readFileSync(
 );
 
 test("uses Zotero's sidebar scroller with one sticky controls header", () => {
-  const wrapper = getRule("#zoterofigure-sidebar-panel");
-  const panel = getRule(".zoterofigure-sidebar-panel");
-  const controls = getRule(".zoterofigure-sidebar-controls");
-  const actions = getRule(".zoterofigure-sidebar-actions");
-  const filters = getRule(".zoterofigure-sidebar-filters");
-  const filterSlot = getRule(".zoterofigure-sidebar-filter-slot");
-  const filterButton = getRule(".zoterofigure-sidebar-filter");
-  const hoveredFilter = getRule(".zoterofigure-sidebar-filter:hover");
-  const filterIcon = getRule(".zoterofigure-sidebar-filter-icon");
-  const selectedFilter = getRule(".zoterofigure-sidebar-filter.selected");
-  const list = getRule(".zoterofigure-sidebar-list");
-  const cardHeader = getRule(".zoterofigure-sidebar-card > header");
-  const focusedCard = getRule(".zoterofigure-sidebar-card:focus");
-  const cardPage = getRule(".zoterofigure-card-page");
-  const cardImage = getExactRule(".zoterofigure-card-image");
-  const latexCardImage = getExactRule(".zoterofigure-card-image.is-latex");
-  const cardImageElement = getExactRule(".zoterofigure-card-image img");
-  const renderedLatex = getExactRule(".zoterofigure-rendered-latex");
-  const cardComment = getExactRule(".zoterofigure-card-comment");
-  const cardCommentText = getExactRule(".zoterofigure-card-comment-text");
-  const pinnedLatex = getRule(
-    ".zoterofigure-pinned-card .zoterofigure-card-image.is-latex",
+  const wrapper = getRule("#formulaforge-sidebar-panel");
+  const panel = getRule(".formulaforge-sidebar-panel");
+  const controls = getRule(".formulaforge-sidebar-controls");
+  const actions = getRule(".formulaforge-sidebar-actions");
+  const filters = getRule(".formulaforge-sidebar-filters");
+  const filterSlot = getRule(".formulaforge-sidebar-filter-slot");
+  const filterButton = getRule(".formulaforge-sidebar-filter");
+  const hoveredFilter = getRule(".formulaforge-sidebar-filter:hover");
+  const filterIcon = getRule(".formulaforge-sidebar-filter-icon");
+  const selectedFilter = getRule(".formulaforge-sidebar-filter.selected");
+  const list = getRule(".formulaforge-sidebar-list");
+  const cardHeader = getRule(".formulaforge-sidebar-card > header");
+  const focusedCard = getRule(".formulaforge-sidebar-card:focus");
+  const cardPage = getRule(".formulaforge-card-page");
+  const cardImage = getExactRule(".formulaforge-card-image");
+  const latexCardImage = getExactRule(".formulaforge-card-image.is-latex");
+  const cardImageElement = getExactRule(".formulaforge-card-image img");
+  const renderedLatex = getExactRule(".formulaforge-rendered-latex");
+  const cardComment = getExactRule(".formulaforge-card-comment");
+  const cardCommentText = getExactRule(".formulaforge-card-comment-text");
+  const expandedCardComment = getExactRule(
+    ".formulaforge-card-comment.expanded",
   );
-  const noteIcon = getRule(".zoterofigure-native-note-icon");
-  const analysisAction = getRule(".zoterofigure-analysis-action");
-  const analysisIcon = getRule(".zoterofigure-analysis-plugin-icon");
-  const emptyAnalysisAction = getRule(".zoterofigure-sidebar-empty-action");
+  const expandedCardCommentText = getExactRule(
+    ".formulaforge-card-comment.expanded .formulaforge-card-comment-text",
+  );
+  const pinnedLatex = getRule(
+    ".formulaforge-pinned-card .formulaforge-card-image.is-latex",
+  );
+  const noteIcon = getRule(".formulaforge-native-note-icon");
+  const analysisAction = getRule(".formulaforge-analysis-action");
+  const analysisIcon = getRule(".formulaforge-analysis-plugin-icon");
+  const emptyAnalysisAction = getRule(".formulaforge-sidebar-empty-action");
   const magnifier = getRule(
-    ".zoterofigure-analysis-action .zoterofigure-analysis-magnifier",
+    ".formulaforge-analysis-action .formulaforge-analysis-magnifier",
   );
 
   assert.match(wrapper, /display\s*:\s*block/);
@@ -98,7 +104,7 @@ test("uses Zotero's sidebar scroller with one sticky controls header", () => {
   assert.match(filterSlot, /position\s*:\s*relative/);
   assert.match(filterSlot, /width\s*:\s*max-content/);
   assert.doesNotMatch(filterSlot, /width\s*:\s*\d+px/);
-  assert.match(filterButton, /--zoterofigure-filter-accent/);
+  assert.match(filterButton, /--formulaforge-filter-accent/);
   assert.match(
     filterButton,
     /background\s*:\s*var\(--material-mix-quarternary\)/,
@@ -112,9 +118,9 @@ test("uses Zotero's sidebar scroller with one sticky controls header", () => {
   assert.match(filterButton, /padding\s*:\s*1px 5px/);
   assert.match(filterButton, /width\s*:\s*100%/);
   assert.match(filterIcon, /background\s*:\s*transparent/);
-  assert.match(filterIcon, /color\s*:\s*var\(--zoterofigure-filter-accent\)/);
+  assert.match(filterIcon, /color\s*:\s*var\(--formulaforge-filter-accent\)/);
   assert.match(selectedFilter, /background\s*:\s*color-mix/);
-  assert.match(selectedFilter, /--zoterofigure-filter-accent\) 12%/);
+  assert.match(selectedFilter, /--formulaforge-filter-accent\) 12%/);
   assert.match(selectedFilter, /border-color\s*:\s*color-mix/);
   assert.match(hoveredFilter, /background\s*:\s*color-mix/);
   assert.match(hoveredFilter, /--material-mix-quarternary\) 92%/);
@@ -137,7 +143,7 @@ test("uses Zotero's sidebar scroller with one sticky controls header", () => {
   assert.match(cardImageElement, /width\s*:\s*100%\s*!important/);
   assert.match(
     pinnedLatex,
-    /font-size\s*:\s*var\(--zoterofigure-pinned-latex-font-size, 1em\)/,
+    /font-size\s*:\s*var\(--formulaforge-pinned-latex-font-size, 1em\)/,
   );
   assert.match(cardComment, /align-items\s*:\s*center/);
   assert.match(cardComment, /max-height\s*:\s*calc\(1\.35em \+ 15px\)/);
@@ -148,7 +154,11 @@ test("uses Zotero's sidebar scroller with one sticky controls header", () => {
   assert.match(cardCommentText, /overflow-wrap\s*:\s*normal/);
   assert.match(cardCommentText, /white-space\s*:\s*nowrap/);
   assert.doesNotMatch(cardCommentText, /-webkit-line-clamp/);
-  assert.doesNotMatch(css, /\.zoterofigure-card-comment\.expanded/);
+  assert.match(expandedCardComment, /max-height\s*:\s*none/);
+  assert.match(expandedCardComment, /white-space\s*:\s*normal/);
+  assert.match(expandedCardCommentText, /overflow\s*:\s*visible/);
+  assert.match(expandedCardCommentText, /overflow-wrap\s*:\s*anywhere/);
+  assert.match(expandedCardCommentText, /white-space\s*:\s*normal/);
   assert.match(noteIcon, /height\s*:\s*16px/);
   assert.match(noteIcon, /width\s*:\s*16px/);
   assert.doesNotMatch(noteIcon, /mask\s*:/);
@@ -174,13 +184,13 @@ test("uses Zotero's sidebar scroller with one sticky controls header", () => {
   assert.match(magnifier, /width\s*:\s*12px/);
   assert.match(
     magnifier,
-    /animation\s*:\s*zoterofigure-inspect 2600ms ease-in-out infinite/,
+    /animation\s*:\s*formulaforge-inspect 2600ms ease-in-out infinite/,
   );
   assert.doesNotMatch(
     css,
-    /zoterofigure-analysis-plugin-icon\s*\{[^}]*opacity/,
+    /formulaforge-analysis-plugin-icon\s*\{[^}]*opacity/,
   );
-  assert.match(css, /@keyframes zoterofigure-inspect/);
+  assert.match(css, /@keyframes formulaforge-inspect/);
   assert.match(css, /17%\s*\{[^}]*translate\(3px, -2px\)/);
   assert.match(css, /39%\s*\{[^}]*translate\(1px, 2px\)/);
   assert.match(css, /63%\s*\{[^}]*translate\(5px, 1px\)/);
@@ -215,9 +225,9 @@ test("renders reader analysis progress inside the sidebar", () => {
     "  private async runAnalysis(",
     "  private cancelAnalysis(",
   );
-  const progress = getRule(".zoterofigure-analysis-progress");
-  const progressTrack = getRule(".zoterofigure-analysis-progress-track");
-  const progressDetail = getRule(".zoterofigure-analysis-progress-detail");
+  const progress = getRule(".formulaforge-analysis-progress");
+  const progressTrack = getRule(".formulaforge-analysis-progress-track");
+  const progressDetail = getRule(".formulaforge-analysis-progress-detail");
 
   assert.doesNotMatch(runAnalysis, /this\.createProgress\(/);
   assert.match(runAnalysis, /panel\?\.updateAnalysisProgress\(/);
@@ -261,13 +271,13 @@ test("navigates hover result menus without rebuilding the active filter", () => 
     "  private createCard(",
     "  private createCardStart(",
   );
-  const filters = getRule(".zoterofigure-sidebar-filters");
-  const filterSlot = getRule(".zoterofigure-sidebar-filter-slot");
-  const popover = getRule(".zoterofigure-filter-results");
-  const result = getRule(".zoterofigure-filter-result");
-  const hoveredResult = getRule(".zoterofigure-filter-result:focus-visible");
-  const resultLabel = getRule(".zoterofigure-filter-result-label");
-  const resultPage = getRule(".zoterofigure-filter-result-page");
+  const filters = getRule(".formulaforge-sidebar-filters");
+  const filterSlot = getRule(".formulaforge-sidebar-filter-slot");
+  const popover = getRule(".formulaforge-filter-results");
+  const result = getRule(".formulaforge-filter-result");
+  const hoveredResult = getRule(".formulaforge-filter-result:focus-visible");
+  const resultLabel = getRule(".formulaforge-filter-result-label");
+  const resultPage = getRule(".formulaforge-filter-result-page");
 
   assert.match(createFilters, /filterAndSortFigureSidebarItems\(/);
   assert.match(createFilters, /"figure", "table", "formula"/);
@@ -424,7 +434,7 @@ test("pins a complete card with an independent image URL", () => {
     "  private createMenuButton(",
   );
   const pinnedCard = getRule(
-    ".zoterofigure-sidebar-card.zoterofigure-pinned-card",
+    ".formulaforge-sidebar-card.formulaforge-pinned-card",
   );
 
   assert.match(createCard, /media\.addEventListener\("dblclick"/);
@@ -525,7 +535,7 @@ test("pins a complete card with an independent image URL", () => {
   assert.doesNotMatch(applyPinnedCardSnapshot, /element\.replaceWith/);
   assert.match(
     openMenu,
-    /\.zoterofigure-sidebar-card:not\(\.zoterofigure-pinned-card\)/,
+    /\.formulaforge-sidebar-card:not\(\.formulaforge-pinned-card\)/,
   );
   assert.match(openMenu, /"sidebar-pin-image"/);
   assert.match(openMenu, /this\.cancelImageNavigation\(\)/);
@@ -562,7 +572,7 @@ test("pins a complete card with an independent image URL", () => {
   assert.doesNotMatch(resultEditorSource, /"data-bind": "latex"/);
   assert.match(
     codeMirrorLatexEditorSource,
-    /chrome:\/\/zoterofigure\/content\/latex-editor\/index\.html/,
+    /chrome:\/\/formulaforge\/content\/latex-editor\/index\.html/,
   );
   assert.doesNotMatch(codeMirrorLatexEditorSource, /chrome:\/\/scaffold/);
   assert.match(codeMirrorLatexEditorSource, /dialogData/);
@@ -605,18 +615,19 @@ test("pins a complete card with an independent image URL", () => {
   );
   assert.match(applyUpdatedResult, /this\.createComment\(document, updated\)/);
   assert.match(applyUpdatedResult, /this\.refreshControls\(\)/);
-  assert.match(createComment, /document\.createElement\("div"\)/);
-  assert.match(createComment, /comment\.title = text/);
-  assert.doesNotMatch(createComment, /addEventListener\("click"/);
-  assert.doesNotMatch(panelSource, /expandedComments/);
-  assert.doesNotMatch(panelSource, /applyCommentExpansion/);
+  assert.match(createComment, /document\.createElement\("button"\)/);
+  assert.match(createComment, /addEventListener\("click"/);
+  assert.match(panelSource, /expandedComments/);
+  assert.match(panelSource, /applyCommentExpansion/);
+  assert.match(panelSource, /sidebar-expand-caption/);
+  assert.match(panelSource, /sidebar-collapse-caption/);
   assert.match(pinnedCard, /position\s*:\s*fixed/);
   assert.doesNotMatch(pinnedCard, /transform-origin/);
   assert.doesNotMatch(
     css,
-    /zoterofigure-pinned-card[^}]*pointer-events\s*:\s*none/,
+    /formulaforge-pinned-card[^}]*pointer-events\s*:\s*none/,
   );
-  assert.doesNotMatch(css, /zoterofigure-pinned-card:focus-visible/);
+  assert.doesNotMatch(css, /formulaforge-pinned-card:focus-visible/);
 });
 
 test("clears the sidebar before local files without touching annotation mirrors", () => {
@@ -693,9 +704,9 @@ test("loads local previews lazily through revocable blob URLs", () => {
   assert.match(sidebarImageLoadSource, /classList\.add\("is-loaded"\)/);
   assert.match(
     css,
-    /\.zoterofigure-card-image\.is-loaded\s*\{[^}]*min-height\s*:\s*0/,
+    /\.formulaforge-card-image\.is-loaded\s*\{[^}]*min-height\s*:\s*0/,
   );
-  const loadedImage = getRule(".zoterofigure-card-image img");
+  const loadedImage = getRule(".formulaforge-card-image img");
   assert.match(loadedImage, /border\s*:\s*0\s*!important/);
   assert.match(loadedImage, /margin\s*:\s*0\s*!important/);
   assert.match(loadedImage, /padding\s*:\s*0\s*!important/);

@@ -101,8 +101,10 @@ test("exposes all requested cross-document filters", () => {
   assert.match(markup, /min="50"[^>]*max="200"[^>]*step="10"/);
   assert.match(markup, /id="reset-filters"/);
   assert.match(markup, /id="gallery-scale-control"[\s\S]*id="reset-filters"/);
+  assert.match(markup, /id="document-tree-search"[^>]*type="search"/);
+  assert.match(markup, /data-l10n-id="gallery-tree-search"/);
   assert.match(markup, /data-l10n-id="gallery-reset-filters"/);
-  assert.match(markup, /M3 12a9 9 0 1 0 3-6\.7L3 8/);
+  assert.match(markup, /M3 4h18l-7 8v5l-4 3v-8z/);
   assert.match(markup, /class="gallery-toolbar-toggle-icon"/);
   assert.match(markup, /<path d="m6 9 6 6 6-6"/);
   assert.match(script, /classList\.toggle\("is-collapsed"\)/);
@@ -111,13 +113,41 @@ test("exposes all requested cross-document filters", () => {
   assert.match(script, /getImageScale\?\.\(\)/);
   assert.match(script, /setImageScale\?\.\(imageScale\)/);
   assert.doesNotMatch(script, /handleGalleryWheel|addEventListener\("wheel"/);
+  assert.match(script, /filterGalleryEntriesByDocumentSearch\(/);
+  assert.match(
+    script,
+    /elements\.documentTreeSearch\.addEventListener\("input"/,
+  );
+  assert.match(script, /documentTreeSearchTimer = window\.setTimeout/);
+  assert.match(script, /documentTreeSearchTimer = undefined/);
+  assert.match(script, /event\.key !== "Escape"/);
+  assert.match(
+    script,
+    /expandedTreeNodeIDs\.add\(treeDocumentNodeID\(documentEntry\.id\)\)/,
+  );
   assert.match(script, /scheduleGalleryImageScalePersistence/);
   assert.match(
     script,
     /const scrollAnchor = changed \? captureGalleryScrollAnchor\(\)/,
   );
   assert.match(script, /restoreGalleryScrollAnchor\(scrollAnchor\)/);
-  assert.match(script, /viewMode === "waterfall"/);
+  const scaleUpdate = sourceBetween(
+    "function setGalleryImageScale(",
+    "function scheduleGalleryImageScalePersistence(",
+  );
+  assert.match(scaleUpdate, /viewMode !== "document-columns"/);
+  assert.match(
+    scaleUpdate,
+    /reflowGalleryColumns\(calculateGalleryColumnCount\(\), scrollAnchor\)/,
+  );
+  assert.match(scaleUpdate, /restoreGalleryScrollAnchor\(scrollAnchor\)/);
+  assert.doesNotMatch(scaleUpdate, /viewMode === "waterfall"/);
+  assert.doesNotMatch(scaleUpdate, /applyFilters|loadLibrary|renderResults/);
+  const scaleDimensions = sourceBetween(
+    "function applyGalleryDimensionVariables(",
+    "function parseGalleryDimension(",
+  );
+  assert.match(scaleDimensions, /const scale = imageScale \/ 100/);
   assert.match(
     script,
     /elements\.resetFilters\.addEventListener\("click", resetFilters\)/,
@@ -128,6 +158,271 @@ test("exposes all requested cross-document filters", () => {
   );
   assert.match(script, /setAttribute\("aria-expanded", String\(!collapsed\)\)/);
   assert.match(script, /if \(collapsed\) elements\.keywordFilter\.focus\(\)/);
+});
+
+test("keeps refresh visible and rediscovers the current Zotero library", () => {
+  const summaryStart = markup.indexOf('class="gallery-summary"');
+  const summaryEnd = markup.indexOf("</div>", summaryStart);
+  const refreshIndex = markup.indexOf('id="refresh"');
+  assert.notEqual(summaryStart, -1);
+  assert.notEqual(summaryEnd, -1);
+  assert.ok(
+    refreshIndex > summaryEnd,
+    "refresh must not stay in hidden summary",
+  );
+  assert.match(
+    markup,
+    /id="refresh"[\s\S]*class="gallery-icon-button gallery-refresh-results"[\s\S]*data-l10n-id="gallery-refresh"/,
+  );
+  assert.match(markup, /M20 6v5h-5/);
+  assert.match(
+    css,
+    /\.gallery-filter-actions\s*\{[^}]*display:\s*flex[^}]*grid-column:\s*9 \/ -1[^}]*justify-content:\s*end/,
+  );
+  assert.match(
+    css,
+    /\.gallery-toolbar\.is-collapsed \.gallery-filter-actions\s*\{[^}]*grid-column:\s*3/,
+  );
+  assert.doesNotMatch(
+    css,
+    /\.gallery-refresh-results\s*\{[^}]*display:\s*none/,
+  );
+
+  const bindings = sourceBetween(
+    "function bindControls(): void {",
+    "\nasync function refreshGallery()",
+  );
+  assert.match(
+    bindings,
+    /elements\.refresh\.addEventListener\("click",[\s\S]*refreshGallery\(\)/,
+  );
+  assert.match(
+    bindings,
+    /elements\.resetFilters\.addEventListener\("click", resetFilters\)/,
+  );
+
+  const refresh = sourceBetween(
+    "async function refreshGallery()",
+    "\nasync function loadCurrentGalleryLibrary(",
+  );
+  assert.match(refresh, /const requestID = \+\+galleryRefreshRequestID/);
+  assert.match(refresh, /loadCurrentGalleryLibrary\(api, requestID, true\)/);
+  assert.doesNotMatch(refresh, /loadLibrary\(selectedLibraryID\)/);
+
+  const rediscovery = sourceBetween(
+    "async function loadCurrentGalleryLibrary(",
+    "\nfunction revealNewDocumentsAfterRefresh(",
+  );
+  assert.match(rediscovery, /const bootstrap = await api\.getBootstrap\(\)/);
+  assert.match(
+    rediscovery,
+    /formulaRecognitionBusy && committedLibraryID !== undefined[\s\S]*committedLibraryID[\s\S]*bootstrap\.defaultLibraryID/,
+  );
+  assert.match(
+    rediscovery,
+    /requestID !== galleryRefreshRequestID[\s\S]*bootstrap\.defaultLibraryID/,
+  );
+  assert.match(rediscovery, /await loadLibrary\(libraryID\)/);
+
+  const reveal = sourceBetween(
+    "function revealNewDocumentsAfterRefresh(",
+    "\nasync function refreshFormulaProviderProfiles(",
+  );
+  assert.match(reveal, /context\.requestID !== galleryRefreshRequestID/);
+  assert.match(reveal, /knownDocumentItemIDs\.has\(documentItemID\)/);
+  assert.match(reveal, /elements\.documentFilter\.value = ""/);
+});
+
+test("selects and recognizes unconverted formulae independently of pagination", () => {
+  for (const id of [
+    "formula-selection-bar",
+    "formula-select-all",
+    "formula-selection-count",
+    "formula-provider-profile",
+    "formula-recognize-selected",
+    "formula-recognition-cancel",
+    "formula-recognition-status",
+    "gallery-export-selected",
+  ]) {
+    assert.match(markup, new RegExp(`id="${id}"`));
+  }
+  assert.match(markup, /data-l10n-id="gallery-select-current-range"/);
+  assert.match(markup, /data-l10n-id="gallery-formula-recognize-selected"/);
+  assert.match(script, /const selectedEntryIDs = new Set<string>\(\)/);
+  assert.match(script, /entry\?\.kind === "formula" && !entry\.latex/);
+  assert.match(
+    script,
+    /const selectedRecognitionTargets = getSelectedUnrecognizedFormulae\(\)/,
+  );
+  assert.match(script, /recognizable: selectedRecognitionTargets\.length/);
+  assert.match(script, /gallery-formula-selection-no-eligible/);
+  assert.match(script, /gallery-formula-selection-eligibility/);
+  const filteredSelection = sourceBetween(
+    "function toggleFilteredFormulaSelection()",
+    "function toggleFormulaSelection(",
+  );
+  assert.match(filteredSelection, /const eligible = filteredEntries/);
+  assert.match(filteredSelection, /for \(const \{ id \} of eligible\)/);
+  assert.doesNotMatch(filteredSelection, /querySelector|galleryRenderedCards/);
+
+  const recognition = sourceBetween(
+    "async function recognizeSelectedFormulae()",
+    "function cancelFormulaRecognition()",
+  );
+  assert.match(
+    recognition,
+    /const entryIDs = getSelectedUnrecognizedFormulae\(\)\.map/,
+  );
+  assert.match(
+    recognition,
+    /api\.recognizeFormulae\([\s\S]*entryIDs,[\s\S]*profileID,[\s\S]*controller\.signal/,
+  );
+  assert.match(recognition, /gallery-formula-selection-confirm/);
+  assert.match(script, /gallery-formula-selection-progress/);
+  assert.match(recognition, /gallery-formula-selection-complete/);
+  assert.match(recognition, /summary\.representativeFailure/);
+  assert.match(recognition, /gallery-formula-selection-complete-with-reason/);
+  assert.match(recognition, /reason:\s*failure\.message/);
+
+  const liveUpdate = sourceBetween(
+    "function applyFormulaLatexUpdate(",
+    "function updateFormulaLatexEntry(",
+  );
+  assert.match(
+    liveUpdate,
+    /if \(update\.latex\) selectedEntryIDs\.delete\(update\.entryID\)/,
+  );
+  const cancellation = sourceBetween(
+    "function cancelFormulaRecognition()",
+    "function handleGalleryWindowDragOver(",
+  );
+  assert.match(cancellation, /controller\.abort\(\)/);
+  assert.doesNotMatch(cancellation, /selectedEntryIDs\.clear\(\)/);
+
+  const checkbox = sourceBetween(
+    "function createFormulaSelectionControl(",
+    "function applyFormulaLatexUpdate(",
+  );
+  assert.match(checkbox, /event\.preventDefault\(\)/);
+  assert.match(checkbox, /event\.stopPropagation\(\)/);
+  assert.match(checkbox, /control\.addEventListener\("dragstart"/);
+  assert.match(css, /\.gallery-formula-selection\s*\{/);
+  assert.match(css, /\.gallery-card\.is-selected\s*\{/);
+  assert.match(css, /\.gallery-formula-selection-control\s*\{/);
+  assert.match(
+    markup,
+    /class="gallery-selection-overview"[\s\S]*class="gallery-selection-export-actions"[\s\S]*class="gallery-selection-recognition-actions"/,
+  );
+  assert.match(
+    markup,
+    /class="gallery-selection-recognition-actions"[\s\S]*gallery-recognition-heading[\s\S]*id="formula-provider-profile"[\s\S]*id="formula-recognize-selected"/,
+  );
+  assert.match(
+    css,
+    /@media \(max-width: 1100px\)[\s\S]*\.gallery-selection-recognition-actions\s*\{[^}]*grid-column:\s*1 \/ -1/,
+  );
+  assert.match(
+    css,
+    /@media \(max-width: 720px\)[\s\S]*\.gallery-formula-selection\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/,
+  );
+});
+
+test("lays out the document tree with readable secondary metrics", () => {
+  assert.match(script, /function summarizeTreeEntries\(/);
+  assert.doesNotMatch(script, /`F\$\{figures\} T\$\{tables\} Σ/);
+  assert.match(
+    script,
+    /createTreeScopeContent\(getTreeAllLabel\(\), entries\)/,
+  );
+  assert.match(script, /className = "gallery-tree-scope-heading"/);
+  assert.match(script, /className = "gallery-tree-type-badge"/);
+  assert.match(script, /typeLabel: "PDF"/);
+  assert.match(script, /compactSingleAttachment: onlyAttachment/);
+  assert.match(
+    script,
+    /accessibleLabel: `\$\{documentTitle\} — \$\{attachment\.attachmentTitle\}`/,
+  );
+  assert.match(
+    script,
+    /button\.setAttribute\("aria-label", options\.accessibleLabel\)/,
+  );
+  assert.match(
+    script,
+    /setLocalizedText\(resultCount, "gallery-tree-result-count"/,
+  );
+  assert.match(
+    script,
+    /setLocalizedText\(elements\.documentTreeSummary, "gallery-tree-summary"/,
+  );
+  assert.match(script, /gallery-tree-(?:collapse|expand)-node/);
+  assert.match(script, /toggle\.setAttribute\("aria-controls", children\.id\)/);
+  assert.match(
+    script,
+    /node\.classList\.toggle\("is-expanded", nextExpanded\)/,
+  );
+  assert.doesNotMatch(
+    sourceBetween(
+      "function createExpandableTreeNode(",
+      "\nfunction setTreeToggleLabel(",
+    ),
+    /renderDocumentTree\(/,
+  );
+  assert.match(
+    sourceBetween(
+      "function renderDocumentTree(",
+      "\nfunction createDocumentTreeNode(",
+    ),
+    /const restoreFocus = elements\.documentTree\.contains\(document\.activeElement\)[\s\S]*querySelector<HTMLElement>\('\[aria-current="true"\]'\)[\s\S]*\.focus\(\)/,
+  );
+  assert.match(
+    css,
+    /\.gallery-tree-node\s*\{[^}]*grid-template-rows:\s*auto auto/,
+  );
+  assert.match(
+    css,
+    /\.gallery-tree-scope\s*\{[^}]*height:\s*48px[^}]*grid-row:\s*1[^}]*overflow:\s*hidden/,
+  );
+  assert.match(
+    css,
+    /\.gallery-tree-label\s*\{[^}]*display:\s*block[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/,
+  );
+  assert.doesNotMatch(
+    css.match(/\.gallery-tree-label\s*\{[^}]*\}/)?.[0] ?? "",
+    /-webkit-line-clamp|-webkit-box/,
+  );
+  assert.match(
+    css,
+    /\.gallery-tree-summary\s*\{[^}]*display:\s*grid[^}]*white-space:\s*nowrap/,
+  );
+  assert.match(
+    css,
+    /\.gallery-tree-metric-list\s*\{[^}]*display:\s*flex[^}]*overflow:\s*hidden/,
+  );
+  assert.match(
+    css,
+    /\.gallery-tree-children\s*\{[^}]*grid-row:\s*2[^}]*min-width:\s*0/,
+  );
+  assert.match(
+    css,
+    /\.gallery-tree-label\.is-visually-hidden\s*\{[^}]*clip-path:\s*inset\(50%\)/,
+  );
+  assert.match(css, /\.gallery-tree-type-badge\s*\{/);
+  assert.match(
+    css,
+    /\.gallery-tree-scope\[aria-current="true"\]\s*\{[^}]*border-inline-start:\s*2px solid var\(--gallery-accent\)/,
+  );
+  assert.match(
+    css,
+    /\.gallery-tree-toggle:focus-visible,[\s\S]*\.gallery-tree-all:focus-visible/,
+  );
+  assert.match(
+    css,
+    /\.gallery-icon-button:focus-visible,[\s\S]*\.gallery-formula-cancel:focus-visible\s*\{[^}]*outline:\s*2px solid/,
+  );
+  assert.match(
+    css,
+    /@media \(max-width: 720px\)[\s\S]*\.gallery-toolbar-section-heading,[\s\S]*\.gallery-field > span\s*\{[^}]*position:\s*absolute[^}]*width:\s*1px/,
+  );
 });
 
 test("bounds rendering and lazy image work while revoking blob URLs", () => {
@@ -191,15 +486,12 @@ test("bounds rendering and lazy image work while revoking blob URLs", () => {
     css,
     /\.gallery-toolbar\s*\{[^}]*position:\s*fixed[^}]*bottom:\s*18px[^}]*left:\s*50%/,
   );
-  assert.match(css, /width:\s*min\(calc\(100% - 36px\), 638px\)/);
-  assert.match(css, /height:\s*126px/);
+  assert.match(css, /width:\s*min\(calc\(100% - 36px\), 780px\)/);
+  assert.match(css, /height:\s*144px/);
   assert.match(css, /height 220ms cubic-bezier\(0\.2, 0\.8, 0\.2, 1\)/);
   assert.match(css, /gallery-toolbar-expand-content 180ms ease-out/);
   assert.match(css, /gallery-toolbar-collapse-content 180ms ease-out/);
-  assert.match(
-    css,
-    /grid-template-columns:\s*repeat\(9, minmax\(0, 1fr\)\) 30px 30px/,
-  );
+  assert.match(css, /grid-template-columns:\s*repeat\(12, minmax\(0, 1fr\)\)/);
   assert.match(css, /backdrop-filter:\s*blur\(18px\) saturate\(120%\)/);
   assert.match(css, /--gallery-toolbar-surface:\s*var\(--material-menu\)/);
   assert.match(css, /--gallery-control-surface:\s*var\(--material-button\)/);
@@ -209,23 +501,19 @@ test("bounds rendering and lazy image work while revoking blob URLs", () => {
   assert.doesNotMatch(css, /\.gallery-field-library|\.comparison-drag-handle/);
   assert.match(
     css,
-    /\.gallery-field-document\s*\{[^}]*grid-column:\s*7 \/ span 3[^}]*grid-row:\s*1/,
+    /\.gallery-field-document\s*\{[^}]*grid-column:\s*9 \/ span 4[^}]*grid-row:\s*2/,
   );
   assert.match(
     css,
-    /\.gallery-field-year\s*\{[^}]*grid-column:\s*4 \/ span 3[^}]*grid-row:\s*1/,
+    /\.gallery-field-year\s*\{[^}]*grid-column:\s*5 \/ span 4[^}]*grid-row:\s*2/,
   );
   assert.match(
     css,
-    /\.gallery-field-collection\s*\{[^}]*grid-column:\s*1 \/ span 3[^}]*grid-row:\s*1/,
+    /\.gallery-field-collection\s*\{[^}]*grid-column:\s*1 \/ span 4[^}]*grid-row:\s*2/,
   );
   assert.match(
     css,
-    /\.gallery-reset-filters\s*\{[^}]*grid-column:\s*11[^}]*grid-row:\s*1/,
-  );
-  assert.match(
-    css,
-    /\.gallery-scale-control\s*\{[^}]*grid-column:\s*10[^}]*grid-row:\s*1/,
+    /\.gallery-filter-actions\s*\{[^}]*grid-column:\s*9 \/ -1[^}]*grid-row:\s*3/,
   );
   assert.match(css, /\.gallery-scale-popover\s*\{[^}]*position:\s*absolute/);
   assert.match(css, /--gallery-scale:\s*1/);
@@ -250,7 +538,7 @@ test("bounds rendering and lazy image work while revoking blob URLs", () => {
   );
   assert.match(
     css,
-    /\.gallery-toolbar\.is-collapsed\s*\{[^}]*width:\s*min\(calc\(100% - 36px\), 438px\)/,
+    /\.gallery-toolbar\.is-collapsed\s*\{[^}]*width:\s*min\(calc\(100% - 36px\), 520px\)/,
   );
   assert.doesNotMatch(css, /\.gallery-toolbar\s*\{[^}]*position:\s*sticky/);
   assert.match(script, /media\?\.classList\.add\("is-loaded"\)/);
@@ -273,7 +561,7 @@ test("bounds rendering and lazy image work while revoking blob URLs", () => {
   assert.match(css, /\.gallery-measurement\s*\{[^}]*position:\s*fixed/);
   assert.match(
     css,
-    /main\s*\{[^}]*padding:\s*0 var\(--gallery-page-inline-padding\) 154px/,
+    /main\s*\{[^}]*padding:\s*0 var\(--gallery-page-inline-padding\) 172px/,
   );
   assert.match(
     css,
@@ -316,7 +604,10 @@ test("bounds rendering and lazy image work while revoking blob URLs", () => {
     css,
     /\.comparison-cell-content > \.gallery-card\.is-comparison\s*\{[^}]*width:\s*100%/,
   );
-  assert.doesNotMatch(css, /grid-template-columns:\s*minmax\(0, 1fr\)/);
+  assert.match(
+    css,
+    /\.gallery-workspace\.is-document-tree\s*\{[^}]*grid-template-columns:\s*minmax\(280px, 360px\) minmax\(0, 1fr\)/,
+  );
   assert.doesNotMatch(
     css,
     /\.comparison-cell\.has-multiple[^{]*\.gallery-card-body\s*\{[^}]*display:\s*none/,
@@ -452,7 +743,7 @@ test("bounds rendering and lazy image work while revoking blob URLs", () => {
   );
   assert.match(
     resizeObserver,
-    /applyGalleryDimensionVariables\(\);[\s\S]*if \(viewMode !== "waterfall"\) \{[\s\S]*scheduleComparisonThumbnailFormulaFit\(\);[\s\S]*return;[\s\S]*\}/,
+    /applyGalleryDimensionVariables\(\);[\s\S]*if \(viewMode === "document-columns"\) \{[\s\S]*scheduleComparisonThumbnailFormulaFit\(\);[\s\S]*return;[\s\S]*\}/,
   );
   assert.match(
     resizeObserver,
@@ -495,12 +786,56 @@ test("bounds rendering and lazy image work while revoking blob URLs", () => {
   assert.match(css, /\[hidden\]\s*\{[^}]*display:\s*none\s*!important/);
 });
 
+test("nests result-type scopes below expandable page nodes", () => {
+  const pageNode = sourceBetween(
+    "function createPageTreeNode(",
+    "\nfunction createResultKindTreeNode(",
+  );
+  const kindNode = sourceBetween(
+    "function createResultKindTreeNode(",
+    "\nfunction createExpandableTreeNode(",
+  );
+  const treeFiltering = sourceBetween(
+    "function filterEntriesByTreeScope(",
+    "\nfunction renderDocumentTree(",
+  );
+  const treeSelection = sourceBetween(
+    "function setTreeScope(",
+    "\nfunction isTreeScopeCurrent(",
+  );
+
+  assert.match(script, /kind: "type";[\s\S]*resultKind: FigureResultKind/);
+  assert.match(pageNode, /createExpandableTreeNode\(/);
+  assert.match(pageNode, /treePageNodeID\(/);
+  assert.match(pageNode, /\["figure", "table", "formula"\] as const/);
+  assert.match(pageNode, /if \(!entries\.length\) continue/);
+  assert.match(pageNode, /createResultKindTreeNode\(/);
+  assert.match(kindNode, /kind: "type"/);
+  assert.match(kindNode, /filterLabels\?\.treeKindLabels\[resultKind\]/);
+  assert.match(
+    treeFiltering,
+    /scope\.kind === "page" \|\| entry\.kind === scope\.resultKind/,
+  );
+  assert.match(
+    treeSelection,
+    /scope\.kind === "page" \|\| scope\.kind === "type"/,
+  );
+  assert.match(treeSelection, /treePageNodeID\(/);
+
+  for (const locale of ["en-US", "zh-CN", "it-IT", "ru-RU"]) {
+    const messages = readFileSync(`addon/locale/${locale}/addon.ftl`, "utf8");
+    assert.match(messages, /^gallery-tree-kind-figure\s*=/m);
+    assert.match(messages, /^gallery-tree-kind-table\s*=/m);
+    assert.match(messages, /^gallery-tree-kind-formula\s*=/m);
+  }
+});
+
 test("supports native grouping menus and primary-image selection", () => {
   const contextMenuHandler = sourceBetween(
     "function handleGalleryContextMenu(",
     "\nasync function openGalleryContextMenu(",
   );
-  assert.match(contextMenuHandler, /viewMode !== "document-columns"/);
+  assert.match(contextMenuHandler, /\.gallery-card\[data-id\]/);
   assert.match(contextMenuHandler, /'\[data-comparison-entry="true"\]'/);
   assert.match(
     contextMenuHandler,
@@ -523,7 +858,7 @@ test("supports native grouping menus and primary-image selection", () => {
   assert.match(contextMenu, /createXULElement\("menu"\)/);
   assert.match(
     contextMenu,
-    /layout\.rows\.filter\(\(\{ isGroup \}\) => isGroup\)/,
+    /layout\?\.rows\.filter\(\(\{ isGroup \}\) => isGroup\)/,
   );
   assert.match(
     contextMenu,
@@ -537,7 +872,7 @@ test("supports native grouping menus and primary-image selection", () => {
     contextMenu,
     /moveComparisonEntryToGroup\([\s\S]*target\.documentID![\s\S]*target\.entryID![\s\S]*row\.id/,
   );
-  assert.match(contextMenu, /dissolveComparisonRow\(target\.rowID\)/);
+  assert.match(contextMenu, /dissolveComparisonRow\(target\.rowID!\)/);
   assert.match(contextMenu, /"popuphidden"[\s\S]*popup\.remove\(\)/);
   assert.match(contextMenu, /openPopupAtScreen\(screenX, screenY, true\)/);
 

@@ -1,7 +1,11 @@
 import * as assert from "node:assert/strict";
 import test from "node:test";
 import type { FormulaLatexPlatform } from "../src/platform/zotero/formulaLatex";
-import { FormulaLatexCoordinator } from "../src/services/formula/formulaLatexCoordinator";
+import {
+  FormulaLatexCoordinator,
+  type FormulaLatexBatchProgress,
+} from "../src/services/formula/formulaLatexCoordinator";
+import { FormulaProviderError } from "../src/services/formula/providers/errors";
 import type {
   FormulaRecognitionInput,
   StoredFigureResult,
@@ -69,24 +73,35 @@ test("converts uncached formulae across libraries with bounded failures", async 
       maximumActive = Math.max(maximumActive, active);
       await new Promise((resolve) => setTimeout(resolve, 0));
       active--;
-      if (image[0] === 3) throw new Error("request failed");
+      if (image[0] === 3) {
+        throw new Error(
+          "Authorization: Bearer secret-key; data:image/png;base64,private-image",
+        );
+      }
       return `x_${image[0]}`;
     },
   });
-  const progress: Array<{
-    completed: number;
-    phase: string;
-    total: number;
-  }> = [];
+  const progress: FormulaLatexBatchProgress[] = [];
 
   const summary = await coordinator.recognizeStoredFormulae((update) =>
     progress.push(update),
   );
 
-  assert.deepEqual(summary, { failed: 1, succeeded: 2, total: 3 });
+  assert.deepEqual(summary, {
+    failed: 1,
+    representativeFailure: {
+      code: "recognition-failed",
+      message: "Formula recognition failed",
+    },
+    succeeded: 2,
+    total: 3,
+  });
   assert.deepEqual(updates.sort(), ["formula-1", "formula-2"]);
   assert.equal(maximumActive, 2);
   assert.equal(errors.length, 1);
+  assert.equal(errors[0].message, "Formula recognition failed");
+  assert.doesNotMatch(JSON.stringify({ errors, progress, summary }), /secret/i);
+  assert.doesNotMatch(JSON.stringify({ errors, progress, summary }), /base64/i);
   assert.equal(progress[0].phase, "scanning");
   assert.deepEqual(progress[1], {
     completed: 0,
@@ -96,6 +111,171 @@ test("converts uncached formulae across libraries with bounded failures", async 
     total: 3,
   });
   assert.equal(progress.at(-1)?.completed, 3);
+  assert.deepEqual(progress.at(-1)?.representativeFailure, {
+    code: "recognition-failed",
+    message: "Formula recognition failed",
+  });
+});
+
+test("discloses the estimated batch request count before provider calls", async () => {
+  const item = attachment(1, "FIRST");
+  const pending = formula("formula-1", 1);
+  const coordinator = new FormulaLatexCoordinator(
+    {
+      list: async () => [pending],
+      listIndexedAttachmentKeys: async () => [item.key],
+      readFormulaLatexState: async () => undefined,
+      readFormulaRecognitionInput: async () =>
+        assert.fail("declined batch must not read provider input"),
+      updateFormulaLatex: async () =>
+        assert.fail("declined batch must not persist provider output"),
+    },
+    {
+      platform: {
+        getAttachment: async () => item,
+        listLibraries: () => [{ id: 1 }],
+        logError: (error) => assert.fail(error.message),
+      },
+      recognize: async () =>
+        assert.fail("declined batch must not call a provider"),
+    },
+  );
+  let estimatedRequests = 0;
+
+  await assert.rejects(
+    coordinator.recognizeStoredFormulae(undefined, undefined, ({ total }) => {
+      estimatedRequests = total;
+      return false;
+    }),
+    OperationCancelledError,
+  );
+
+  assert.equal(estimatedRequests, 1);
+});
+
+test("recognizes only selected current formulae and forwards the selected profile", async () => {
+  const item = attachment(1, "FIRST");
+  const pending = formula("pending", 1);
+  const cached = { ...formula("cached", 2), latex: "already-done" };
+  const figure = { ...formula("figure", 3), kind: "figure" as const };
+  let listCalls = 0;
+  let attachmentCalls = 0;
+  const profileIDs: Array<string | undefined> = [];
+  const coordinator = new FormulaLatexCoordinator(
+    {
+      list: async () => {
+        listCalls++;
+        return [pending, cached, figure];
+      },
+      listIndexedAttachmentKeys: async () =>
+        assert.fail("selected recognition must not scan the library index"),
+      readFormulaLatexState: async () => undefined,
+      readFormulaRecognitionInput: async (_item, resultID) => {
+        const result = [pending, cached, figure].find(
+          ({ id }) => id === resultID,
+        );
+        return result ? recognitionInput(result) : undefined;
+      },
+      updateFormulaLatex: async () =>
+        assert.fail("provider workflow owns selected recognition writes"),
+    },
+    {
+      platform: {
+        getAttachment: async (libraryID, key) => {
+          attachmentCalls++;
+          return libraryID === 1 && key === item.key ? item : false;
+        },
+        listLibraries: () => [],
+        logError: (error) => assert.fail(error.message),
+      },
+      providerWorkflow: {
+        recognizeInput: async (_item, resultID, input, options) => {
+          profileIDs.push(options?.profileID);
+          return {
+            result: { ...input.result, latex: `recognized:${resultID}` },
+          } as never;
+        },
+      },
+    },
+  );
+  let disclosed = 0;
+
+  const summary = await coordinator.recognizeStoredFormulaTargets(
+    [
+      { attachmentKey: item.key, libraryID: 1, resultID: pending.id },
+      { attachmentKey: item.key, libraryID: 1, resultID: pending.id },
+      { attachmentKey: item.key, libraryID: 1, resultID: cached.id },
+      { attachmentKey: item.key, libraryID: 1, resultID: figure.id },
+      { attachmentKey: item.key, libraryID: 1, resultID: "missing" },
+    ],
+    {
+      confirmRequests: ({ total }) => {
+        disclosed = total;
+        return true;
+      },
+      profileID: "deepseek-vision",
+    },
+  );
+
+  assert.deepEqual(summary, { failed: 0, succeeded: 1, total: 1 });
+  assert.equal(disclosed, 1);
+  assert.equal(attachmentCalls, 1);
+  assert.equal(listCalls, 1);
+  assert.deepEqual(profileIDs, ["deepseek-vision"]);
+});
+
+test("exposes a stable provider failure without trusting an error message", async () => {
+  const item = attachment(1, "FIRST");
+  const pending = formula("pending", 1);
+  const errors: Error[] = [];
+  const progress: FormulaLatexBatchProgress[] = [];
+  const unsafeError = new FormulaProviderError("missing-credential");
+  unsafeError.message =
+    "Authorization: Bearer secret-key; data:image/png;base64,private-image";
+  const coordinator = new FormulaLatexCoordinator(
+    {
+      list: async () => [pending],
+      listIndexedAttachmentKeys: async () => [],
+      readFormulaLatexState: async () => undefined,
+      readFormulaRecognitionInput: async () => recognitionInput(pending),
+      updateFormulaLatex: async () =>
+        assert.fail("failed recognition must not persist output"),
+    },
+    {
+      platform: {
+        getAttachment: async () => item,
+        listLibraries: () => [],
+        logError: (error) => errors.push(error),
+      },
+      providerWorkflow: {
+        recognizeInput: async () => {
+          throw unsafeError;
+        },
+      },
+    },
+  );
+
+  const summary = await coordinator.recognizeStoredFormulaTargets(
+    [{ attachmentKey: item.key, libraryID: 1, resultID: pending.id }],
+    { onProgress: (update) => progress.push(update) },
+  );
+
+  assert.deepEqual(summary, {
+    failed: 1,
+    representativeFailure: {
+      code: "missing-credential",
+      message: "Provider credential is missing",
+    },
+    succeeded: 0,
+    total: 1,
+  });
+  assert.deepEqual(progress.at(-1)?.representativeFailure, {
+    code: "missing-credential",
+    message: "Provider credential is missing",
+  });
+  assert.equal(errors[0]?.message, "Provider credential is missing");
+  assert.doesNotMatch(JSON.stringify({ errors, progress, summary }), /secret/i);
+  assert.doesNotMatch(JSON.stringify({ errors, progress, summary }), /base64/i);
 });
 
 test("forced recognition overwrites cached LaTeX and publishes the update", async () => {
@@ -136,6 +316,46 @@ test("forced recognition overwrites cached LaTeX and publishes the update", asyn
   );
   assert.equal(calls, 1);
   assert.deepEqual(updates, ["new"]);
+});
+
+test("uses candidate append with image and revision CAS when available", async () => {
+  const item = attachment(1, "FIRST");
+  const approved = { ...formula("approved", 1), latex: "approved-latex" };
+  const writes: Array<Record<string, unknown>> = [];
+  const coordinator = new FormulaLatexCoordinator(
+    {
+      appendFormulaCandidate: async (_item, _resultID, input) => {
+        writes.push(input);
+        return { result: approved };
+      },
+      list: async () => [approved],
+      listIndexedAttachmentKeys: async () => [],
+      readFormulaLatexState: async () => undefined,
+      readFormulaRecognitionInput: async () => ({
+        ...recognitionInput(approved),
+        caseRevision: 7,
+      }),
+      updateFormulaLatex: async () =>
+        assert.fail("legacy overwrite must not be used"),
+    },
+    {
+      getApiKey: () => "key",
+      platform: emptyPlatform(),
+      recognize: async () => "independent-candidate",
+    },
+  );
+
+  const result = await coordinator.recognize(item, approved, { force: true });
+
+  assert.equal(result.latex, "approved-latex");
+  assert.deepEqual(writes, [
+    {
+      expectedImageIdentity: "identity:/images/1.png",
+      expectedRevision: 7,
+      latex: "independent-candidate",
+      source: "recognition",
+    },
+  ]);
 });
 
 test("does not overwrite a manual edit made during cloud recognition", async () => {

@@ -2,6 +2,10 @@ import type { ProgressWindowHelper } from "zotero-plugin-toolkit";
 import { config } from "../../../package.json";
 import type { DuplicateMode } from "../../domain/figureResults";
 import {
+  isFormulaCaseHumanApproved,
+  type FormulaCaseStatus,
+} from "../../domain/formulaCases";
+import {
   removeGeneratedAnnotationForCandidate,
   updateGeneratedAnnotationCommentForCandidate,
   updateGeneratedAnnotationPositionForCandidate,
@@ -13,6 +17,12 @@ import {
 } from "../../platform/zotero/readerAnnotations";
 import { getReaderImageCropDataURL } from "../../platform/zotero/readerImageRenderer";
 import type { PdfReader } from "../../platform/zotero/reader";
+import {
+  isReaderOwnedByWindow,
+  probeExistingPdfReaderDocuments,
+  registerReaderToolbarListener,
+  type ReaderToolbarRegistration,
+} from "../../platform/zotero/readerSidebarBridge";
 import { FigureOutputService } from "../../services/figureOutputService";
 import {
   FormulaLatexCoordinator,
@@ -45,6 +55,7 @@ export class FigureReaderController {
   private readonly resultStore: FigureResultStore;
   private readonly layoutAnalyzer: LayoutAnalyzer;
   private readonly outputService: FigureOutputService;
+  private readonly openFormulaReview?: (entryID: string) => void;
   private readonly formulaLatex: FormulaLatexCoordinator;
   private readonly ownsFormulaLatex: boolean;
   private readonly unsubscribeFormulaLatex: () => void;
@@ -53,13 +64,14 @@ export class FigureReaderController {
     PdfReader,
     ReaderDocumentRegistration
   >();
+  private readerToolbarRegistration?: ReaderToolbarRegistration;
   private readonly sidebarPanels = new Map<PdfReader, FigureSidebarPanel>();
   private started = false;
 
   private readonly renderReaderHandler: _ZoteroTypes.Reader.EventHandler<"renderToolbar"> =
     ({ doc, reader }) => {
       if (reader.type !== "pdf" || !this.ownsReader(reader)) return;
-      this.registerReader(reader as PdfReader, doc);
+      this.attachReaderSafely(reader as PdfReader, doc);
     };
 
   constructor(
@@ -67,6 +79,7 @@ export class FigureReaderController {
     dependencies?: {
       formulaLatex?: FormulaLatexCoordinator;
       layoutAnalyzer: LayoutAnalyzer;
+      openFormulaReview?: (entryID: string) => void;
       resultStore: FigureResultStore;
     },
   ) {
@@ -76,6 +89,7 @@ export class FigureReaderController {
     this.formulaLatex =
       dependencies?.formulaLatex ??
       new FormulaLatexCoordinator(this.resultStore);
+    this.openFormulaReview = dependencies?.openFormulaReview;
     this.ownsFormulaLatex = dependencies?.formulaLatex === undefined;
     this.unsubscribeFormulaLatex = this.formulaLatex.subscribe((update) =>
       this.handleFormulaLatexUpdate(update),
@@ -87,21 +101,40 @@ export class FigureReaderController {
   public start(): void {
     if (this.started) return;
     this.started = true;
-    Zotero.Reader.registerEventListener(
-      "renderToolbar",
+    this.readerToolbarRegistration = registerReaderToolbarListener(
       this.renderReaderHandler,
       config.addonID,
     );
+    if (!this.readerToolbarRegistration.active) {
+      Zotero.logError(
+        this.readerToolbarRegistration.error ??
+          new Error("Zotero Reader sidebar integration is unavailable"),
+      );
+      return;
+    }
     this.hydrateExistingReaders();
+  }
+
+  public refreshFormulaReviewStatus(
+    libraryID: number,
+    attachmentKey: string,
+  ): void {
+    for (const [reader, panel] of this.sidebarPanels) {
+      if (
+        reader._item.libraryID === libraryID &&
+        reader._item.key === attachmentKey
+      ) {
+        panel.reloadResults();
+      }
+    }
   }
 
   public dispose(): void {
     if (!this.started) return;
     this.started = false;
-    Zotero.Reader.unregisterEventListener(
-      "renderToolbar",
-      this.renderReaderHandler,
-    );
+    const unregisterError = this.readerToolbarRegistration?.dispose();
+    this.readerToolbarRegistration = undefined;
+    if (unregisterError) Zotero.logError(unregisterError);
     for (const controller of this.activeAnalyses.values()) controller.abort();
     this.activeAnalyses.clear();
     this.unsubscribeFormulaLatex();
@@ -202,11 +235,11 @@ export class FigureReaderController {
     this.activeAnalyses.get(reader)?.abort();
   }
 
-  private async addAllToNote(reader: PdfReader): Promise<void> {
-    await this.createNoteFromResults(
-      reader._item,
-      await this.resultStore.list(reader._item),
-    );
+  private async addAllToNote(
+    reader: PdfReader,
+    results: readonly StoredFigureResult[],
+  ): Promise<void> {
+    await this.createNoteFromResults(reader._item, results);
   }
 
   private async addResultToNote(
@@ -249,7 +282,19 @@ export class FigureReaderController {
     if (results.length === 0) return;
     const popup = this.createProgress(getString("progress-add-note"));
     try {
-      await this.outputService.createNoteFromResults(attachment, results);
+      const note = await this.outputService.createNoteFromResults(
+        attachment,
+        results,
+      );
+      if (!note) {
+        popup
+          .changeLine({
+            text: getString("progress-add-note-no-approved"),
+            type: "default",
+          })
+          .startCloseTimer(3_000);
+        return;
+      }
       popup.changeLine({ type: "success" }).startCloseTimer(1_000);
     } catch (error) {
       const resolvedError = toError(error);
@@ -385,6 +430,20 @@ export class FigureReaderController {
     return updated;
   }
 
+  private async confirmResultLatexCopy(
+    reader: PdfReader,
+    result: StoredFigureResult,
+  ): Promise<boolean> {
+    const formulaCase = await this.resultStore.readFormulaCase(
+      reader._item,
+      result.id,
+    );
+    return (
+      (formulaCase !== undefined && isFormulaCaseHumanApproved(formulaCase)) ||
+      this.win.confirm(getString("review-copy-unapproved-warning"))
+    );
+  }
+
   private async rerecognizeResultLatex(
     reader: PdfReader,
     result: StoredFigureResult,
@@ -491,9 +550,11 @@ export class FigureReaderController {
       panel = new FigureSidebarPanel({
         getCachedTranslations: (contextKey) =>
           this.resultStore.getCachedTranslations(reader._item, contextKey),
+        getFormulaCaseStatuses: (results) =>
+          this.getFormulaCaseStatuses(reader, results),
         getResults: () => this.resultStore.list(reader._item),
         isAnalyzing: () => this.activeAnalyses.has(reader),
-        onAddAllToNote: () => this.addAllToNote(reader),
+        onAddAllToNote: (results) => this.addAllToNote(reader, results),
         onAddToNote: (result) => this.addResultToNote(reader, result),
         onAnalyze: () => this.runAnalysis(reader),
         onCancelAnalysis: () => this.cancelAnalysis(reader),
@@ -501,6 +562,8 @@ export class FigureReaderController {
           this.resultStore.saveTranslations(reader._item, contextKey, updates),
         onClear: () => this.clearResults(reader),
         onCopyImage: (result) => this.copyResultImage(reader, result),
+        onConfirmLatexCopy: (result) =>
+          this.confirmResultLatexCopy(reader, result),
         onCopyLatex: (result) => this.copyResultLatex(reader, result),
         onCorrectRegion: (result, rect, signal) =>
           this.correctResultRegion(reader, result, rect, signal),
@@ -508,6 +571,10 @@ export class FigureReaderController {
           this.editResultComment(reader, result, comment),
         onEditLatex: (edit, latex) => this.editResultLatex(reader, edit, latex),
         onGoToPage: (result) => this.navigateToResult(reader, result),
+        onOpenFormulaReview: (result) =>
+          this.openFormulaReview?.(
+            `${reader._item.libraryID}:${reader._item.key}:${result.id}`,
+          ),
         onRemove: (result) => this.removeResult(reader, result),
         onRerecognizeLatex: (result) =>
           this.rerecognizeResultLatex(reader, result),
@@ -526,6 +593,37 @@ export class FigureReaderController {
     }
     panel.attach(doc);
     this.schedulePrewarm();
+  }
+
+  private attachReaderSafely(reader: PdfReader, doc: Document): void {
+    try {
+      this.registerReader(reader, doc);
+    } catch (error) {
+      Zotero.logError(toError(error));
+    }
+  }
+
+  private async getFormulaCaseStatuses(
+    reader: PdfReader,
+    results: readonly StoredFigureResult[],
+  ): Promise<ReadonlyMap<string, FormulaCaseStatus>> {
+    const statuses = new Map<string, FormulaCaseStatus>();
+    await Promise.all(
+      results
+        .filter(({ kind }) => kind === "formula")
+        .map(async (result) => {
+          try {
+            const formulaCase = await this.resultStore.readFormulaCase(
+              reader._item,
+              result.id,
+            );
+            if (formulaCase) statuses.set(result.id, formulaCase.status);
+          } catch (error) {
+            Zotero.logError(toError(error));
+          }
+        }),
+    );
+    return statuses;
   }
 
   private handleFormulaLatexUpdate(update: FormulaLatexUpdate): void {
@@ -569,15 +667,18 @@ export class FigureReaderController {
   private hydrateExistingReaders(attempt = 0): void {
     this.hydrateTimeoutID = undefined;
     if (!this.started) return;
+    const probe = probeExistingPdfReaderDocuments(this.win);
+    if (!probe.available) {
+      if (probe.error) Zotero.logError(probe.error);
+      return;
+    }
     let pending = false;
-    for (const reader of Zotero.Reader._readers) {
-      if (reader.type !== "pdf" || !this.ownsReader(reader)) continue;
-      const doc = (reader as PdfReader)._iframeWindow?.document;
-      if (!doc?.querySelector("#reader-ui")) {
+    for (const { document: doc, reader } of probe.readers) {
+      if (!hasReaderUI(doc)) {
         pending = true;
         continue;
       }
-      this.registerReader(reader as PdfReader, doc);
+      this.attachReaderSafely(reader, doc);
     }
     if (pending && attempt < 20) {
       this.hydrateTimeoutID = this.win.setTimeout(
@@ -608,10 +709,19 @@ export class FigureReaderController {
   }
 
   private ownsReader(reader: _ZoteroTypes.ReaderInstance): boolean {
-    return !reader._window || reader._window === this.win;
+    return isReaderOwnedByWindow(reader, this.win);
   }
 }
 
 function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value));
+}
+
+function hasReaderUI(document: Document | undefined): document is Document {
+  try {
+    if (!document) return false;
+    return document.querySelector("#reader-ui") !== null;
+  } catch {
+    return false;
+  }
 }

@@ -5,15 +5,21 @@ import type {
   FigureGalleryComparisonLayout,
   FigureGalleryComparisonRow,
   FigureGalleryEntry,
+  FigureGalleryFormulaUpdate,
   FigureGalleryImage,
   FigureGallerySnapshot,
+  FigureGalleryTreeAttachment,
+  FigureGalleryTreeDocument,
+  FigureGalleryTreePage,
   FigureGalleryViewMode,
 } from "../../domain/figureGallery";
 import {
   dissolveFigureGalleryComparisonRow,
   findShortestFigureGalleryColumn,
+  getFigureGalleryFormulaDisplayStatus,
   getFigureGalleryColumnCount,
   getFigureGalleryImageAspectRatio,
+  groupFigureGalleryEntriesByDocument,
   insertFigureGalleryComparisonEntryAtRowEdge,
   insertFigureGalleryComparisonRow,
   moveFigureGalleryComparisonEntry,
@@ -26,6 +32,7 @@ import type { FigureResultKind } from "../../domain/figureResults";
 import { renderLatex } from "../../utils/renderLatex";
 import {
   buildGalleryFacetState,
+  filterGalleryEntriesByDocumentSearch,
   filterGalleryEntries,
   formatGalleryOptionLabel,
   type CountedGalleryFilterOption,
@@ -38,6 +45,11 @@ import {
   FIGURE_GALLERY_IMAGE_SCALE_MAX,
   FIGURE_GALLERY_IMAGE_SCALE_MIN,
 } from "../../services/results/figureGalleryPreferences";
+import type {
+  FormulaLatexBatchDisclosure,
+  FormulaLatexBatchProgress,
+  FormulaLatexBatchSummary,
+} from "../../services/formula/formulaLatexCoordinator";
 
 const PAGE_SIZE = 60;
 const L10N_PREFIX = `${config.addonRef}-`;
@@ -46,7 +58,7 @@ const GALLERY_COLUMN_GAP = 14;
 const GALLERY_DEFAULT_COLUMN_WIDTH = 230;
 const GALLERY_RESIZE_DEBOUNCE_MS = 120;
 const COMPARISON_ROW_PAGE_SIZE = 20;
-const GALLERY_DRAG_DATA_TYPE = "application/x-zoterofigure-gallery";
+const GALLERY_DRAG_DATA_TYPE = "application/x-formulaforge-gallery";
 const GALLERY_CONTEXT_MENU_ID = `${config.addonRef}-gallery-context-menu`;
 const GALLERY_SCALE_PERSIST_DEBOUNCE_MS = 160;
 const GALLERY_DRAG_SCROLL_EDGE = 64;
@@ -56,24 +68,60 @@ const COMPARISON_THUMBNAIL_MIN_SIZE = 44;
 const COMPARISON_THUMBNAIL_MAX_SIZE = 72;
 
 interface FigureGalleryApi {
+  copyImage(entryID: string): Promise<void>;
+  copyLatex(entryID: string): Promise<{
+    humanApproved: boolean;
+    latex: string;
+  }>;
+  copySource(entryID: string): Promise<string>;
+  exportEntries(entryIDs: readonly string[]): Promise<
+    | {
+        archiveBytes: number;
+        entryCount: number;
+        path: string;
+        sourceBytes: number;
+      }
+    | undefined
+  >;
   getBootstrap(): FigureGalleryBootstrap | Promise<FigureGalleryBootstrap>;
   getComparisonLayout(
     libraryID: number,
   ): FigureGalleryComparisonLayout | undefined;
   getImageScale?: () => number;
+  getProviderProfiles():
+    | FigureGalleryProviderProfile[]
+    | Promise<FigureGalleryProviderProfile[]>;
   getViewMode(): FigureGalleryViewMode;
   loadLibrary(libraryID: number): Promise<FigureGallerySnapshot>;
   openSource(entryID: string): Promise<void>;
   readImage(entryID: string): Promise<FigureGalleryImage>;
+  recognizeFormulae(
+    entryIDs: readonly string[],
+    profileID: string,
+    onProgress: (progress: FormulaLatexBatchProgress) => void,
+    signal?: AbortSignal,
+    confirmRequests?: (
+      disclosure: FormulaLatexBatchDisclosure,
+    ) => boolean | Promise<boolean>,
+  ): Promise<FormulaLatexBatchSummary>;
   setComparisonLayout(
     libraryID: number,
     layout: Readonly<FigureGalleryComparisonLayout>,
   ): void;
   setImageScale?: (scale: number) => void;
   setViewMode(mode: FigureGalleryViewMode): void;
+  saveImageAs(entryID: string): Promise<boolean>;
   subscribeFormulaLatex(
-    listener: (entryID: string, latex: string) => void,
+    listener: (update: FigureGalleryFormulaUpdate) => void,
   ): () => void;
+}
+
+interface FigureGalleryProviderProfile {
+  active: boolean;
+  displayName: string;
+  id: string;
+  model: string;
+  roles: readonly string[];
 }
 
 interface GalleryAddon {
@@ -83,9 +131,19 @@ interface GalleryAddon {
 interface GalleryElements {
   collectionFilter: HTMLSelectElement;
   documentFilter: HTMLSelectElement;
+  documentTreeSearch: HTMLInputElement;
   errorBanner: HTMLDivElement;
   filterToolbar: HTMLElement;
+  formulaProviderProfile: HTMLSelectElement;
+  formulaRecognitionCancel: HTMLButtonElement;
+  formulaRecognitionStatus: HTMLSpanElement;
+  formulaRecognizeSelected: HTMLButtonElement;
+  formulaSelectAll: HTMLInputElement;
+  formulaSelectionBar: HTMLElement;
+  formulaSelectionCount: HTMLSpanElement;
+  galleryExportSelected: HTMLButtonElement;
   galleryGrid: HTMLElement;
+  galleryWorkspace: HTMLElement;
   scaleControl: HTMLElement;
   scalePopover: HTMLDivElement;
   scaleRange: HTMLInputElement;
@@ -98,10 +156,31 @@ interface GalleryElements {
   resultCount: HTMLSpanElement;
   state: HTMLElement;
   stateMessage: HTMLParagraphElement;
+  documentTree: HTMLElement;
+  documentTreePanel: HTMLElement;
+  documentTreeSummary: HTMLSpanElement;
   toolbarToggle: HTMLButtonElement;
   typeFilter: HTMLSelectElement;
   yearFilter: HTMLSelectElement;
 }
+
+type GalleryTreeScope =
+  | { kind: "all" }
+  | { documentID: string; kind: "document" }
+  | { attachmentKey: string; documentID: string; kind: "attachment" }
+  | {
+      attachmentKey: string;
+      documentID: string;
+      kind: "page";
+      pageIndex: number;
+    }
+  | {
+      attachmentKey: string;
+      documentID: string;
+      kind: "type";
+      pageIndex: number;
+      resultKind: FigureResultKind;
+    };
 
 type LocalizedArguments = Record<string, number | string>;
 
@@ -120,6 +199,25 @@ interface GalleryLocalization {
 interface EntryFilterLabels {
   allLabels: readonly [string, string, string, string];
   kindLabels: Readonly<Record<FigureResultKind, string>>;
+  treeFormulaStatusLabels: Readonly<{
+    approved: string;
+    review: string;
+    unrecognized: string;
+  }>;
+  treeKindLabels: Readonly<Record<FigureResultKind, string>>;
+}
+
+interface FormulaRecognitionStatusMessage {
+  args?: LocalizedArguments;
+  id: string;
+}
+
+interface GalleryRefreshContext {
+  documentFilterValue: string;
+  knownDocumentItemIDs: ReadonlySet<number>;
+  libraryID: number;
+  previousEntries: ReadonlyMap<string, string>;
+  requestID: number;
 }
 
 type GalleryDropPosition = "before" | "after" | "inside";
@@ -186,6 +284,7 @@ let imageLoader: GalleryImageLoadCoordinator | undefined;
 let libraryLoader: GalleryLibraryLoadCoordinator<EntryFilterLabels> | undefined;
 let filterLabels: EntryFilterLabels | undefined;
 let allEntries: FigureGalleryEntry[] = [];
+let facetFilteredEntries: FigureGalleryEntry[] = [];
 let filteredEntries: FigureGalleryEntry[] = [];
 let filteredEntryIDs = new Set<string>();
 let entriesByID = new Map<string, FigureGalleryEntry>();
@@ -201,7 +300,7 @@ let galleryColumns: HTMLElement[] = [];
 let galleryColumnHeights: number[] = [];
 let galleryColumnCardCounts: number[] = [];
 let galleryRenderedCards: HTMLElement[] = [];
-let viewMode: FigureGalleryViewMode = "waterfall";
+let viewMode: FigureGalleryViewMode = "document-tree";
 let comparisonLayout: FigureGalleryComparisonLayout | undefined;
 let comparisonRows: FigureGalleryComparisonRow[] = [];
 let comparisonDocumentIDs: number[] = [];
@@ -209,6 +308,7 @@ let renderedComparisonRowCount = 0;
 let comparisonCardReuse: Map<string, HTMLElement> | undefined;
 let filterUpdateScheduled = false;
 let searchTimer: number | undefined;
+let documentTreeSearchTimer: number | undefined;
 let committedLibraryID: number | undefined;
 let selectedLibraryID: number | undefined;
 let imageScale = FIGURE_GALLERY_IMAGE_SCALE_DEFAULT;
@@ -227,7 +327,19 @@ let galleryDragPointer: { x: number; y: number } | undefined;
 let galleryDragScrollFrame: number | undefined;
 let galleryContextMenu: GalleryContextMenuPopup | undefined;
 let galleryContextMenuRequestID = 0;
+let galleryRefreshContext: GalleryRefreshContext | undefined;
+let galleryRefreshRequestID = 0;
 let unsubscribeFormulaLatex: (() => void) | undefined;
+let formulaProviderProfiles: FigureGalleryProviderProfile[] = [];
+let formulaRecognitionController: AbortController | undefined;
+let formulaRecognitionProgress: FormulaLatexBatchProgress | undefined;
+let formulaRecognitionStatus: FormulaRecognitionStatusMessage | undefined;
+let formulaRecognitionBusy = false;
+let libraryControlsDisabled = false;
+let providerProfileRequestID = 0;
+const selectedEntryIDs = new Set<string>();
+const expandedTreeNodeIDs = new Set<string>();
+let treeScope: GalleryTreeScope = { kind: "all" };
 let disposed = false;
 
 window.addEventListener("DOMContentLoaded", () => void initialize());
@@ -252,21 +364,9 @@ async function initialize(): Promise<void> {
     api.readImage(entryID),
   );
   libraryLoader = createLibraryLoader(api);
-  try {
-    const bootstrap = await api.getBootstrap();
-    if (disposed) return;
-    if (!bootstrap.libraries.length) {
-      showState("empty", "gallery-no-libraries");
-      setControlsDisabled(true);
-      return;
-    }
-    selectedLibraryID = bootstrap.defaultLibraryID;
-    await loadLibrary(bootstrap.defaultLibraryID);
-  } catch (error) {
-    if (disposed) return;
-    showError(error);
-    showState("error", "gallery-load-error");
-  }
+  const initialRefreshRequestID = ++galleryRefreshRequestID;
+  await refreshFormulaProviderProfiles(api);
+  await loadCurrentGalleryLibrary(api, initialRefreshRequestID, false);
 }
 
 function createLibraryLoader(
@@ -275,9 +375,11 @@ function createLibraryLoader(
   return new GalleryLibraryLoadCoordinator({
     buildFilterOptions: () => buildEntryFilterLabels(),
     commit: ({ entries, libraryID }, labels) => {
+      revealNewDocumentsAfterRefresh(libraryID, entries);
       committedLibraryID = libraryID;
       allEntries = entries;
       entriesByID = new Map(entries.map((entry) => [entry.id, entry]));
+      pruneFormulaSelection();
       comparisonLayout = reconcileFigureGalleryComparisonLayout(
         entries,
         api.getComparisonLayout(libraryID),
@@ -320,9 +422,19 @@ function collectElements(): GalleryElements {
   return {
     collectionFilter: requireElement("collection-filter"),
     documentFilter: requireElement("document-filter"),
+    documentTreeSearch: requireElement("document-tree-search"),
     errorBanner: requireElement("error-banner"),
     filterToolbar: requireElement("filter-toolbar"),
+    formulaProviderProfile: requireElement("formula-provider-profile"),
+    formulaRecognitionCancel: requireElement("formula-recognition-cancel"),
+    formulaRecognitionStatus: requireElement("formula-recognition-status"),
+    formulaRecognizeSelected: requireElement("formula-recognize-selected"),
+    formulaSelectAll: requireElement("formula-select-all"),
+    formulaSelectionBar: requireElement("formula-selection-bar"),
+    formulaSelectionCount: requireElement("formula-selection-count"),
+    galleryExportSelected: requireElement("gallery-export-selected"),
     galleryGrid: requireElement("gallery-grid"),
+    galleryWorkspace: requireElement("gallery-workspace"),
     scaleControl: requireElement("gallery-scale-control"),
     scalePopover: requireElement("gallery-scale-popover"),
     scaleRange: requireElement("gallery-scale-range"),
@@ -335,6 +447,9 @@ function collectElements(): GalleryElements {
     resultCount: requireElement("result-count"),
     state: requireElement("state"),
     stateMessage: requireElement("state-message"),
+    documentTree: requireElement("document-tree"),
+    documentTreePanel: requireElement("document-tree-panel"),
+    documentTreeSummary: requireElement("document-tree-summary"),
     toolbarToggle: requireElement("toolbar-toggle"),
     typeFilter: requireElement("type-filter"),
     yearFilter: requireElement("year-filter"),
@@ -366,7 +481,24 @@ function bindControls(): void {
   );
   window.addEventListener("dragover", handleGalleryWindowDragOver);
   elements.refresh.addEventListener("click", () => {
-    if (selectedLibraryID !== undefined) void loadLibrary(selectedLibraryID);
+    void refreshGallery();
+  });
+  elements.formulaSelectAll.addEventListener(
+    "change",
+    toggleFilteredFormulaSelection,
+  );
+  elements.formulaRecognizeSelected.addEventListener("click", () => {
+    void recognizeSelectedFormulae();
+  });
+  elements.galleryExportSelected.addEventListener("click", () => {
+    void exportSelectedEntries();
+  });
+  elements.formulaRecognitionCancel.addEventListener("click", () => {
+    cancelFormulaRecognition();
+  });
+  elements.formulaProviderProfile.addEventListener("change", () => {
+    formulaRecognitionStatus = undefined;
+    updateFormulaSelectionToolbar();
   });
   elements.resetFilters.addEventListener("click", resetFilters);
   elements.scaleToggle.addEventListener("click", toggleScalePopover);
@@ -389,6 +521,506 @@ function bindControls(): void {
     window.clearTimeout(searchTimer);
     searchTimer = window.setTimeout(applyFilters, 120);
   });
+  elements.documentTreeSearch.addEventListener("input", () => {
+    window.clearTimeout(documentTreeSearchTimer);
+    documentTreeSearchTimer = window.setTimeout(() => {
+      documentTreeSearchTimer = undefined;
+      applyFilters();
+    }, 100);
+  });
+  elements.documentTreeSearch.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !elements.documentTreeSearch.value) return;
+    event.preventDefault();
+    event.stopPropagation();
+    window.clearTimeout(documentTreeSearchTimer);
+    documentTreeSearchTimer = undefined;
+    elements.documentTreeSearch.value = "";
+    applyFilters();
+  });
+}
+
+async function refreshGallery(): Promise<void> {
+  const api = galleryApi;
+  if (!api) return;
+  const requestID = ++galleryRefreshRequestID;
+  await Promise.all([
+    refreshFormulaProviderProfiles(api),
+    loadCurrentGalleryLibrary(api, requestID, true),
+  ]);
+}
+
+async function loadCurrentGalleryLibrary(
+  api: FigureGalleryApi,
+  requestID: number,
+  revealNewDocuments: boolean,
+): Promise<void> {
+  try {
+    const bootstrap = await api.getBootstrap();
+    if (disposed || requestID !== galleryRefreshRequestID) return;
+    if (!bootstrap.libraries.length) {
+      selectedLibraryID = undefined;
+      showState("empty", "gallery-no-libraries");
+      setControlsDisabled(true);
+      return;
+    }
+    const libraryID =
+      formulaRecognitionBusy && committedLibraryID !== undefined
+        ? committedLibraryID
+        : bootstrap.defaultLibraryID;
+    if (revealNewDocuments) {
+      galleryRefreshContext = {
+        documentFilterValue: elements.documentFilter.value,
+        knownDocumentItemIDs:
+          committedLibraryID === libraryID
+            ? new Set(allEntries.map(({ documentItemID }) => documentItemID))
+            : new Set(),
+        libraryID,
+        previousEntries:
+          committedLibraryID === libraryID
+            ? new Map(
+                allEntries.map((entry) => [
+                  entry.id,
+                  getGalleryRefreshSignature(entry),
+                ]),
+              )
+            : new Map(),
+        requestID,
+      };
+    }
+    await loadLibrary(libraryID);
+  } catch (error) {
+    if (disposed || requestID !== galleryRefreshRequestID) return;
+    showError(error);
+    if (committedLibraryID === undefined) {
+      showState("error", "gallery-load-error");
+    } else {
+      applyFilters();
+    }
+  } finally {
+    if (galleryRefreshContext?.requestID === requestID) {
+      galleryRefreshContext = undefined;
+    }
+  }
+}
+
+function revealNewDocumentsAfterRefresh(
+  libraryID: number,
+  entries: readonly FigureGalleryEntry[],
+): void {
+  const context = galleryRefreshContext;
+  if (
+    !context ||
+    context.requestID !== galleryRefreshRequestID ||
+    context.libraryID !== libraryID
+  )
+    return;
+  const currentEntries = new Map(
+    entries.map((entry) => [entry.id, getGalleryRefreshSignature(entry)]),
+  );
+  const added = [...currentEntries.keys()].filter(
+    (entryID) => !context.previousEntries.has(entryID),
+  ).length;
+  const deleted = [...context.previousEntries.keys()].filter(
+    (entryID) => !currentEntries.has(entryID),
+  ).length;
+  const updated = [...currentEntries].filter(
+    ([entryID, signature]) =>
+      context.previousEntries.has(entryID) &&
+      context.previousEntries.get(entryID) !== signature,
+  ).length;
+  formulaRecognitionStatus = {
+    args: {
+      added,
+      deleted,
+      time: new Date().toLocaleTimeString(),
+      updated,
+    },
+    id: "gallery-refresh-complete",
+  };
+  if (
+    context.documentFilterValue &&
+    elements.documentFilter.value === context.documentFilterValue &&
+    entries.some(
+      ({ documentItemID }) => !context.knownDocumentItemIDs.has(documentItemID),
+    )
+  ) {
+    elements.documentFilter.value = "";
+  }
+}
+
+function getGalleryRefreshSignature(entry: FigureGalleryEntry): string {
+  return JSON.stringify([
+    entry.attachmentKey,
+    entry.comment,
+    entry.formulaHumanApproved,
+    entry.formulaStatus,
+    entry.imageBytes,
+    entry.latex,
+    entry.paperReference,
+    entry.pageIndex,
+  ]);
+}
+
+async function refreshFormulaProviderProfiles(
+  api: FigureGalleryApi,
+): Promise<void> {
+  const requestID = ++providerProfileRequestID;
+  const previousProfileID = elements.formulaProviderProfile.value;
+  try {
+    const profiles = await api.getProviderProfiles();
+    if (disposed || requestID !== providerProfileRequestID) return;
+    formulaProviderProfiles = profiles.filter(({ roles }) =>
+      roles.includes("recognition"),
+    );
+    elements.formulaProviderProfile.replaceChildren();
+    for (const profile of formulaProviderProfiles) {
+      const option = document.createElement("option");
+      option.value = profile.id;
+      option.textContent = profile.model
+        ? `${profile.displayName} · ${profile.model}`
+        : profile.displayName;
+      elements.formulaProviderProfile.append(option);
+    }
+    const preferredProfile =
+      formulaProviderProfiles.find(({ id }) => id === previousProfileID) ??
+      formulaProviderProfiles.find(({ active }) => active) ??
+      formulaProviderProfiles[0];
+    elements.formulaProviderProfile.value = preferredProfile?.id ?? "";
+    if (!preferredProfile && getFilteredUnrecognizedFormulae().length) {
+      formulaRecognitionStatus = {
+        id: "gallery-formula-provider-required",
+      };
+    } else if (
+      formulaRecognitionStatus?.id === "gallery-formula-provider-required"
+    ) {
+      formulaRecognitionStatus = undefined;
+    }
+  } catch (error) {
+    if (disposed || requestID !== providerProfileRequestID) return;
+    formulaProviderProfiles = [];
+    elements.formulaProviderProfile.replaceChildren();
+    formulaRecognitionStatus = {
+      args: { error: getErrorMessage(error) },
+      id: "gallery-formula-recognition-error",
+    };
+  }
+  updateFormulaSelectionToolbar();
+}
+
+function isUnrecognizedFormula(
+  entry: FigureGalleryEntry | undefined,
+): entry is FigureGalleryEntry {
+  return entry?.kind === "formula" && !entry.latex;
+}
+
+function getFilteredUnrecognizedFormulae(): FigureGalleryEntry[] {
+  return filteredEntries.filter((entry) => isUnrecognizedFormula(entry));
+}
+
+function getSelectedUnrecognizedFormulae(): FigureGalleryEntry[] {
+  return [...selectedEntryIDs]
+    .map((entryID) => entriesByID.get(entryID))
+    .filter(isUnrecognizedFormula);
+}
+
+function pruneFormulaSelection(): void {
+  for (const entryID of selectedEntryIDs) {
+    if (!entriesByID.has(entryID)) selectedEntryIDs.delete(entryID);
+  }
+}
+
+function toggleFilteredFormulaSelection(): void {
+  if (formulaRecognitionBusy || libraryControlsDisabled) {
+    updateFormulaSelectionToolbar();
+    return;
+  }
+  const eligible = filteredEntries;
+  if (elements.formulaSelectAll.checked) {
+    for (const { id } of eligible) selectedEntryIDs.add(id);
+  } else {
+    for (const { id } of eligible) selectedEntryIDs.delete(id);
+  }
+  formulaRecognitionStatus = undefined;
+  updateFormulaSelectionToolbar();
+}
+
+function toggleFormulaSelection(entryID: string, selected: boolean): void {
+  if (formulaRecognitionBusy || libraryControlsDisabled) return;
+  const entry = entriesByID.get(entryID);
+  if (!entry) {
+    selectedEntryIDs.delete(entryID);
+  } else if (selected) {
+    selectedEntryIDs.add(entryID);
+  } else {
+    selectedEntryIDs.delete(entryID);
+  }
+  formulaRecognitionStatus = undefined;
+  updateFormulaSelectionToolbar();
+}
+
+function syncRenderedFormulaSelection(): void {
+  const checkboxes = elements.galleryGrid.querySelectorAll<HTMLInputElement>(
+    ".gallery-formula-checkbox[data-entry-id]",
+  );
+  for (let index = 0; index < checkboxes.length; index++) {
+    const checkbox = checkboxes.item(index);
+    const entryID = checkbox.dataset.entryId;
+    const selected = Boolean(entryID && selectedEntryIDs.has(entryID));
+    checkbox.checked = selected;
+    checkbox.disabled = libraryControlsDisabled || formulaRecognitionBusy;
+    checkbox
+      .closest<HTMLElement>(".gallery-card")
+      ?.classList.toggle("is-selected", selected);
+  }
+}
+
+function updateFormulaSelectionToolbar(): void {
+  if (!elements?.formulaSelectionBar) return;
+  pruneFormulaSelection();
+  const eligible = filteredEntries;
+  const selectedRecognitionTargets = getSelectedUnrecognizedFormulae();
+  const selectedVisibleCount = eligible.reduce(
+    (count, { id }) => count + Number(selectedEntryIDs.has(id)),
+    0,
+  );
+  const allVisibleSelected =
+    eligible.length > 0 && selectedVisibleCount === eligible.length;
+  const hasVisibleSelection = selectedVisibleCount > 0;
+  const visible =
+    eligible.length > 0 ||
+    selectedEntryIDs.size > 0 ||
+    formulaRecognitionBusy ||
+    formulaRecognitionStatus !== undefined;
+  elements.formulaSelectionBar.hidden = !visible;
+  elements.filterToolbar.classList.toggle("has-formula-selection", visible);
+  elements.formulaSelectAll.checked = allVisibleSelected;
+  elements.formulaSelectAll.indeterminate =
+    hasVisibleSelection && !allVisibleSelected;
+  elements.formulaSelectAll.disabled =
+    libraryControlsDisabled || formulaRecognitionBusy || eligible.length === 0;
+  setLocalizedText(
+    elements.formulaSelectionCount,
+    "gallery-formula-selection-count",
+    {
+      count: selectedEntryIDs.size,
+      current: selectedVisibleCount,
+      recognizable: selectedRecognitionTargets.length,
+    },
+  );
+
+  const profileID = elements.formulaProviderProfile.value;
+  const profileAvailable = formulaProviderProfiles.some(
+    ({ id }) => id === profileID,
+  );
+  elements.formulaProviderProfile.disabled =
+    libraryControlsDisabled || formulaRecognitionBusy || !profileAvailable;
+  elements.formulaRecognizeSelected.disabled =
+    libraryControlsDisabled ||
+    formulaRecognitionBusy ||
+    selectedRecognitionTargets.length === 0 ||
+    !profileAvailable;
+  elements.galleryExportSelected.disabled =
+    libraryControlsDisabled ||
+    formulaRecognitionBusy ||
+    selectedEntryIDs.size === 0;
+  elements.formulaRecognitionCancel.hidden = !formulaRecognitionBusy;
+  elements.formulaRecognitionCancel.disabled =
+    !formulaRecognitionBusy ||
+    formulaRecognitionController?.signal.aborted === true;
+
+  if (formulaRecognitionProgress) {
+    const progress = formulaRecognitionProgress;
+    setLocalizedText(
+      elements.formulaRecognitionStatus,
+      progress.phase === "scanning"
+        ? "gallery-formula-selection-scanning"
+        : "gallery-formula-selection-progress",
+      {
+        completed: progress.completed,
+        failed: progress.failed,
+        succeeded: progress.succeeded,
+        total: progress.total,
+      },
+    );
+  } else if (formulaRecognitionStatus) {
+    setLocalizedText(
+      elements.formulaRecognitionStatus,
+      formulaRecognitionStatus.id,
+      formulaRecognitionStatus.args,
+    );
+  } else if (
+    selectedEntryIDs.size > 0 &&
+    selectedRecognitionTargets.length === 0
+  ) {
+    setLocalizedText(
+      elements.formulaRecognitionStatus,
+      "gallery-formula-selection-no-eligible",
+    );
+  } else if (selectedRecognitionTargets.length > 0 && !profileAvailable) {
+    setLocalizedText(
+      elements.formulaRecognitionStatus,
+      "gallery-formula-provider-required",
+    );
+  } else if (
+    selectedRecognitionTargets.length > 0 &&
+    selectedRecognitionTargets.length < selectedEntryIDs.size
+  ) {
+    setLocalizedText(
+      elements.formulaRecognitionStatus,
+      "gallery-formula-selection-eligibility",
+      {
+        eligible: selectedRecognitionTargets.length,
+        selected: selectedEntryIDs.size,
+      },
+    );
+  } else if (
+    getFilteredUnrecognizedFormulae().length > 0 &&
+    !profileAvailable
+  ) {
+    setLocalizedText(
+      elements.formulaRecognitionStatus,
+      "gallery-formula-provider-required",
+    );
+  } else {
+    clearLocalizedText(elements.formulaRecognitionStatus);
+  }
+  syncRenderedFormulaSelection();
+}
+
+async function recognizeSelectedFormulae(): Promise<void> {
+  const api = galleryApi;
+  if (!api || formulaRecognitionBusy) return;
+  pruneFormulaSelection();
+  const entryIDs = getSelectedUnrecognizedFormulae().map(({ id }) => id);
+  const profileID = elements.formulaProviderProfile.value;
+  const profile = formulaProviderProfiles.find(({ id }) => id === profileID);
+  if (!entryIDs.length || !profile) {
+    updateFormulaSelectionToolbar();
+    return;
+  }
+
+  const controller = new AbortController();
+  let confirmationDeclined = false;
+  formulaRecognitionController = controller;
+  formulaRecognitionBusy = true;
+  formulaRecognitionStatus = undefined;
+  formulaRecognitionProgress = {
+    completed: 0,
+    failed: 0,
+    phase: "scanning",
+    succeeded: 0,
+    total: entryIDs.length,
+  };
+  clearError();
+  updateFormulaSelectionToolbar();
+  try {
+    const summary = await api.recognizeFormulae(
+      entryIDs,
+      profileID,
+      (progress) => {
+        if (
+          disposed ||
+          formulaRecognitionController !== controller ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        formulaRecognitionProgress = { ...progress };
+        updateFormulaSelectionToolbar();
+      },
+      controller.signal,
+      async ({ total }) => {
+        const confirmed = window.confirm(
+          await localize("gallery-formula-selection-confirm", {
+            model: profile.model,
+            profile: profile.displayName,
+            total,
+          }),
+        );
+        confirmationDeclined = !confirmed;
+        return confirmed;
+      },
+    );
+    if (disposed || formulaRecognitionController !== controller) return;
+    const failure = summary.representativeFailure;
+    formulaRecognitionStatus = failure
+      ? {
+          args: {
+            failed: summary.failed,
+            reason: failure.message,
+            succeeded: summary.succeeded,
+          },
+          id: "gallery-formula-selection-complete-with-reason",
+        }
+      : {
+          args: { failed: summary.failed, succeeded: summary.succeeded },
+          id: "gallery-formula-selection-complete",
+        };
+  } catch (error) {
+    if (disposed || formulaRecognitionController !== controller) return;
+    if (controller.signal.aborted || confirmationDeclined) {
+      formulaRecognitionStatus = {
+        id: "gallery-formula-selection-cancelled",
+      };
+    } else {
+      formulaRecognitionStatus = {
+        args: { error: getErrorMessage(error) },
+        id: "gallery-formula-recognition-error",
+      };
+      showError(error);
+    }
+  } finally {
+    if (formulaRecognitionController === controller) {
+      formulaRecognitionController = undefined;
+      formulaRecognitionBusy = false;
+      formulaRecognitionProgress = undefined;
+      updateFormulaSelectionToolbar();
+    }
+  }
+}
+
+async function exportSelectedEntries(): Promise<void> {
+  const api = galleryApi;
+  if (!api || formulaRecognitionBusy || selectedEntryIDs.size === 0) return;
+  const entryIDs = [...selectedEntryIDs].filter((entryID) =>
+    entriesByID.has(entryID),
+  );
+  if (!entryIDs.length) {
+    updateFormulaSelectionToolbar();
+    return;
+  }
+  elements.galleryExportSelected.disabled = true;
+  clearError();
+  try {
+    const receipt = await api.exportEntries(entryIDs);
+    if (!receipt) return;
+    formulaRecognitionStatus = {
+      args: {
+        count: receipt.entryCount,
+        path: receipt.path,
+      },
+      id: "gallery-export-complete",
+    };
+  } catch (error) {
+    formulaRecognitionStatus = {
+      args: { error: getErrorMessage(error) },
+      id: "gallery-export-error",
+    };
+    showError(error);
+  } finally {
+    updateFormulaSelectionToolbar();
+  }
+}
+
+function cancelFormulaRecognition(): void {
+  const controller = formulaRecognitionController;
+  if (!controller || controller.signal.aborted) return;
+  controller.abort();
+  formulaRecognitionProgress = undefined;
+  formulaRecognitionStatus = {
+    id: "gallery-formula-selection-cancelling",
+  };
+  updateFormulaSelectionToolbar();
 }
 
 function handleGalleryWindowDragOver(event: DragEvent): void {
@@ -401,6 +1033,10 @@ function handleGalleryDragStart(event: DragEvent): void {
   if (viewMode !== "document-columns") return;
   const target = event.target;
   if (!(target instanceof Element) || !event.dataTransfer) return;
+  if (target.closest(".gallery-formula-selection-control")) {
+    event.preventDefault();
+    return;
+  }
   const header = target.closest<HTMLElement>(".comparison-document-header");
   if (header?.dataset.documentId) {
     const documentID = Number(header.dataset.documentId);
@@ -646,23 +1282,23 @@ function restoreGalleryViewport(viewport: GalleryViewport): void {
 }
 
 function handleGalleryContextMenu(event: MouseEvent): void {
-  if (viewMode !== "document-columns" || !comparisonLayout) return;
   const target = event.target;
   if (!(target instanceof Element)) return;
   if (target.closest(".comparison-row-label-input")) return;
+  const card = target.closest<HTMLElement>(".gallery-card[data-id]");
   const entryElement = target.closest<HTMLElement>(
     '[data-comparison-entry="true"]',
   );
   const labelElement = target.closest<HTMLElement>(".comparison-row-label");
   const rowID = entryElement?.dataset.rowId ?? labelElement?.dataset.rowId;
-  const sourceRow = comparisonLayout.rows.find(({ id }) => id === rowID);
-  if (!rowID || !sourceRow || (!entryElement && !sourceRow.isGroup)) return;
+  const sourceRow = comparisonLayout?.rows.find(({ id }) => id === rowID);
+  if (!card && (!rowID || !sourceRow?.isGroup)) return;
 
   let documentID: number | undefined;
-  let entryID: string | undefined;
+  let entryID = card?.dataset.id;
   if (entryElement) {
     documentID = Number(entryElement.dataset.documentId);
-    entryID = entryElement.dataset.entryId;
+    entryID = entryElement.dataset.entryId ?? entryID;
     if (!Number.isInteger(documentID) || !entryID) return;
   }
 
@@ -680,7 +1316,7 @@ function handleGalleryContextMenu(event: MouseEvent): void {
 }
 
 async function openGalleryContextMenu(
-  target: { documentID?: number; entryID?: string; rowID: string },
+  target: { documentID?: number; entryID?: string; rowID?: string },
   screenX: number,
   screenY: number,
   version: number,
@@ -689,8 +1325,7 @@ async function openGalleryContextMenu(
   removeGalleryContextMenu();
   const layout = comparisonLayout;
   const sourceRow = layout?.rows.find(({ id }) => id === target.rowID);
-  if (!layout || !sourceRow) return;
-  const groupRows = layout.rows.filter(({ isGroup }) => isGroup);
+  const groupRows = layout?.rows.filter(({ isGroup }) => isGroup) ?? [];
   const rowLabels = await Promise.all(
     groupRows.map(
       async (row, index) =>
@@ -700,18 +1335,32 @@ async function openGalleryContextMenu(
         })),
     ),
   );
-  const [addToGroupLabel, noOtherGroupsLabel, dissolveGroupLabel] =
-    await Promise.all([
-      localize("gallery-comparison-add-to-group"),
-      localize("gallery-comparison-no-other-groups"),
-      localize("gallery-comparison-dissolve-group"),
-    ]);
+  const [
+    addToGroupLabel,
+    noOtherGroupsLabel,
+    dissolveGroupLabel,
+    copyImageLabel,
+    saveImageLabel,
+    copyLatexLabel,
+    copySourceLabel,
+    openSourceLabel,
+  ] = await Promise.all([
+    localize("gallery-comparison-add-to-group"),
+    localize("gallery-comparison-no-other-groups"),
+    localize("gallery-comparison-dissolve-group"),
+    localize("gallery-action-copy-image"),
+    localize("gallery-action-save-image"),
+    localize("gallery-action-copy-latex"),
+    localize("gallery-action-copy-source"),
+    localize("gallery-action-open-source"),
+  ]);
   if (
     disposed ||
     requestID !== galleryContextMenuRequestID ||
     version !== renderVersion ||
-    comparisonLayout !== layout ||
-    !layout.rows.some(({ id }) => id === target.rowID)
+    (target.rowID !== undefined && comparisonLayout !== layout) ||
+    (target.rowID !== undefined &&
+      !layout?.rows.some(({ id }) => id === target.rowID))
   ) {
     return;
   }
@@ -726,7 +1375,41 @@ async function openGalleryContextMenu(
   ) as GalleryContextMenuPopup;
   popup.id = GALLERY_CONTEXT_MENU_ID;
 
-  if (target.entryID && target.documentID !== undefined) {
+  const entry = target.entryID ? entriesByID.get(target.entryID) : undefined;
+  if (entry) {
+    popup.append(
+      createGalleryMenuItem(ownerDocument, copyImageLabel, () => {
+        void runGalleryEntryAction(() => galleryApi!.copyImage(entry.id));
+      }),
+      createGalleryMenuItem(ownerDocument, saveImageLabel, () => {
+        void runGalleryEntryAction(() => galleryApi!.saveImageAs(entry.id));
+      }),
+    );
+    if (entry.kind === "formula" && entry.latex) {
+      popup.append(
+        createGalleryMenuItem(ownerDocument, copyLatexLabel, () => {
+          void copyGalleryLatex(entry);
+        }),
+      );
+    }
+    popup.append(
+      createGalleryMenuItem(ownerDocument, copySourceLabel, () => {
+        void runGalleryEntryAction(() => galleryApi!.copySource(entry.id));
+      }),
+      createGalleryMenuItem(ownerDocument, openSourceLabel, () => {
+        const card = findRenderedCard(entry.id);
+        if (card) void openSource(card, entry.id, renderVersion);
+      }),
+    );
+  }
+
+  if (
+    layout &&
+    sourceRow &&
+    target.entryID &&
+    target.documentID !== undefined
+  ) {
+    if (entry) popup.append(ownerDocument.createXULElement("menuseparator"));
     const groupMenu = ownerDocument.createXULElement("menu");
     groupMenu.setAttribute("label", addToGroupLabel);
     const groupPopup = ownerDocument.createXULElement("menupopup");
@@ -761,13 +1444,13 @@ async function openGalleryContextMenu(
     popup.append(groupMenu);
   }
 
-  if (sourceRow.isGroup) {
+  if (sourceRow?.isGroup) {
     if (target.entryID) {
       popup.append(ownerDocument.createXULElement("menuseparator"));
     }
     popup.append(
       createGalleryMenuItem(ownerDocument, dissolveGroupLabel, () => {
-        dissolveComparisonRow(target.rowID);
+        dissolveComparisonRow(target.rowID!);
       }),
     );
   }
@@ -784,6 +1467,33 @@ async function openGalleryContextMenu(
     { once: true },
   );
   popup.openPopupAtScreen(screenX, screenY, true);
+}
+
+async function runGalleryEntryAction(
+  action: () => Promise<unknown>,
+): Promise<void> {
+  clearError();
+  try {
+    await action();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function copyGalleryLatex(entry: FigureGalleryEntry): Promise<void> {
+  const api = galleryApi;
+  if (!api) return;
+  if (
+    !entry.formulaHumanApproved &&
+    !window.confirm(await localize("gallery-copy-unapproved-warning"))
+  ) {
+    return;
+  }
+  await runGalleryEntryAction(() => api.copyLatex(entry.id));
+}
+
+function findRenderedCard(entryID: string): HTMLElement | undefined {
+  return galleryRenderedCards.find(({ dataset }) => dataset.id === entryID);
 }
 
 function createGalleryMenuItem(
@@ -930,12 +1640,16 @@ function logGalleryError(error: unknown): void {
 
 function resetFilters(): void {
   window.clearTimeout(searchTimer);
+  window.clearTimeout(documentTreeSearchTimer);
+  documentTreeSearchTimer = undefined;
   searchTimer = undefined;
   elements.collectionFilter.value = "";
   elements.documentFilter.value = "";
   elements.yearFilter.value = "";
   elements.typeFilter.value = "";
   elements.keywordFilter.value = "";
+  elements.documentTreeSearch.value = "";
+  treeScope = { kind: "all" };
   applyFilters();
 }
 
@@ -1003,7 +1717,7 @@ function setGalleryImageScale(value: number, persist: boolean): void {
     }
     return;
   }
-  if (viewMode === "waterfall") {
+  if (viewMode !== "document-columns") {
     reflowGalleryColumns(calculateGalleryColumnCount(), scrollAnchor);
   } else {
     restoreGalleryScrollAnchor(scrollAnchor);
@@ -1071,22 +1785,30 @@ function parseGalleryDimension(value: string, fallback: number): number {
 }
 
 function toggleLayoutMode(): void {
-  viewMode = viewMode === "waterfall" ? "document-columns" : "waterfall";
+  viewMode =
+    viewMode === "document-tree"
+      ? "waterfall"
+      : viewMode === "waterfall"
+        ? "document-columns"
+        : "document-tree";
   galleryApi?.setViewMode(viewMode);
   updateLayoutModeControl();
-  renderResults();
+  applyFilters();
 }
 
 function updateLayoutModeControl(): void {
   const documentColumnsActive = viewMode === "document-columns";
   elements.layoutModeToggle.setAttribute(
     "aria-pressed",
-    String(documentColumnsActive),
+    String(viewMode === "document-tree"),
   );
   elements.layoutModeToggle.dataset.mode = viewMode;
-  const messageID = documentColumnsActive
-    ? "gallery-view-switch-to-waterfall"
-    : "gallery-view-switch-to-documents";
+  const messageID =
+    viewMode === "document-tree"
+      ? "gallery-view-switch-to-waterfall"
+      : viewMode === "waterfall"
+        ? "gallery-view-switch-to-documents"
+        : "gallery-view-switch-to-tree";
   const localization = getLocalization();
   if (localization) {
     localization.setAttributes(
@@ -1094,9 +1816,12 @@ function updateLayoutModeControl(): void {
       `${L10N_PREFIX}${messageID}`,
     );
   } else {
-    const label = documentColumnsActive
-      ? "Switch to waterfall view"
-      : "Switch to document columns";
+    const label =
+      viewMode === "document-tree"
+        ? "Switch to waterfall view"
+        : documentColumnsActive
+          ? "Switch to document tree"
+          : "Switch to document columns";
     elements.layoutModeToggle.title = label;
     elements.layoutModeToggle.setAttribute("aria-label", label);
   }
@@ -1104,8 +1829,17 @@ function updateLayoutModeControl(): void {
 
 async function loadLibrary(libraryID: number): Promise<void> {
   if (disposed) return;
+  if (
+    selectedLibraryID !== undefined &&
+    selectedLibraryID !== libraryID &&
+    selectedEntryIDs.size
+  ) {
+    selectedEntryIDs.clear();
+  }
   selectedLibraryID = libraryID;
   window.clearTimeout(searchTimer);
+  window.clearTimeout(documentTreeSearchTimer);
+  documentTreeSearchTimer = undefined;
   await libraryLoader?.load(libraryID);
 }
 
@@ -1114,6 +1848,12 @@ async function buildEntryFilterLabels(): Promise<EntryFilterLabels> {
     figureLabel,
     tableLabel,
     formulaLabel,
+    treeFigureLabel,
+    treeTableLabel,
+    treeFormulaLabel,
+    treeUnrecognizedLabel,
+    treeReviewLabel,
+    treeApprovedLabel,
     allDocuments,
     allCollections,
     allYears,
@@ -1122,6 +1862,12 @@ async function buildEntryFilterLabels(): Promise<EntryFilterLabels> {
     localize("gallery-kind-figure"),
     localize("gallery-kind-table"),
     localize("gallery-kind-formula"),
+    localize("gallery-tree-kind-figure"),
+    localize("gallery-tree-kind-table"),
+    localize("gallery-tree-kind-formula"),
+    localize("gallery-formula-status-unrecognized"),
+    localize("gallery-formula-status-review"),
+    localize("gallery-formula-status-approved"),
     localize("gallery-filter-all-documents"),
     localize("gallery-filter-all-collections"),
     localize("gallery-filter-all-years"),
@@ -1133,6 +1879,16 @@ async function buildEntryFilterLabels(): Promise<EntryFilterLabels> {
       figure: figureLabel,
       formula: formulaLabel,
       table: tableLabel,
+    },
+    treeKindLabels: {
+      figure: treeFigureLabel,
+      formula: treeFormulaLabel,
+      table: treeTableLabel,
+    },
+    treeFormulaStatusLabels: {
+      approved: treeApprovedLabel,
+      review: treeReviewLabel,
+      unrecognized: treeUnrecognizedLabel,
     },
   };
 }
@@ -1214,11 +1970,13 @@ function scheduleFilterUpdate(): void {
 function applyFilters(): void {
   const labels = filterLabels;
   if (!labels) return;
+  const documentID =
+    viewMode === "document-tree" ? "" : elements.documentFilter.value;
   const facets = buildGalleryFacetState(
     allEntries,
     {
       collectionID: elements.collectionFilter.value,
-      documentID: elements.documentFilter.value,
+      documentID,
       keyword: elements.keywordFilter.value.trim(),
       kind: elements.typeFilter.value,
       year: elements.yearFilter.value,
@@ -1227,9 +1985,549 @@ function applyFilters(): void {
   );
   populateEntryFilters(facets, labels);
   activeKeyword = facets.filters.keyword;
-  filteredEntries = filterGalleryEntries(allEntries, facets.filters);
+  facetFilteredEntries = filterGalleryEntries(allEntries, facets.filters);
+  const treeSearchEntries =
+    viewMode === "document-tree"
+      ? filterGalleryEntriesByDocumentSearch(
+          facetFilteredEntries,
+          elements.documentTreeSearch.value,
+        )
+      : facetFilteredEntries;
+  filteredEntries =
+    viewMode === "document-tree"
+      ? filterEntriesByTreeScope(treeSearchEntries, treeScope)
+      : facetFilteredEntries;
+  renderDocumentTree(treeSearchEntries);
   filteredEntryIDs = new Set(filteredEntries.map(({ id }) => id));
   renderResults();
+  updateFormulaSelectionToolbar();
+}
+
+function filterEntriesByTreeScope(
+  entries: readonly FigureGalleryEntry[],
+  scope: GalleryTreeScope,
+): FigureGalleryEntry[] {
+  if (scope.kind === "all") return [...entries];
+  const scoped = entries.filter((entry) => {
+    const documentID = `${entry.libraryID}:${entry.documentItemKey}`;
+    if (documentID !== scope.documentID) return false;
+    if (scope.kind === "document") return true;
+    if (entry.attachmentKey !== scope.attachmentKey) return false;
+    if (scope.kind === "attachment") return true;
+    if (entry.pageIndex !== scope.pageIndex) return false;
+    return scope.kind === "page" || entry.kind === scope.resultKind;
+  });
+  if (scoped.length) return scoped;
+  treeScope = { kind: "all" };
+  return [...entries];
+}
+
+function renderDocumentTree(entries: readonly FigureGalleryEntry[]): void {
+  if (viewMode !== "document-tree") {
+    elements.documentTree.replaceChildren();
+    return;
+  }
+  const restoreFocus = elements.documentTree.contains(document.activeElement);
+  const documents = groupFigureGalleryEntriesByDocument(entries);
+  if (elements.documentTreeSearch.value.trim()) {
+    for (const documentEntry of documents) {
+      expandedTreeNodeIDs.add(treeDocumentNodeID(documentEntry.id));
+    }
+  } else if (!expandedTreeNodeIDs.size) {
+    for (const document of documents.slice(0, 12)) {
+      expandedTreeNodeIDs.add(treeDocumentNodeID(document.id));
+    }
+  }
+  const fragment = document.createDocumentFragment();
+  const all = document.createElement("button");
+  all.type = "button";
+  all.className = "gallery-tree-all";
+  all.setAttribute("aria-current", String(treeScope.kind === "all"));
+  all.append(createTreeScopeContent(getTreeAllLabel(), entries));
+  all.addEventListener("click", () => setTreeScope({ kind: "all" }));
+  fragment.append(all);
+  for (const documentEntry of documents) {
+    fragment.append(createDocumentTreeNode(documentEntry));
+  }
+  elements.documentTree.replaceChildren(fragment);
+  if (restoreFocus) {
+    elements.documentTree
+      .querySelector<HTMLElement>('[aria-current="true"]')
+      ?.focus();
+  }
+  setLocalizedText(elements.documentTreeSummary, "gallery-tree-summary", {
+    documents: documents.length,
+    results: entries.length,
+  });
+}
+
+function createDocumentTreeNode(
+  documentEntry: FigureGalleryTreeDocument,
+): HTMLElement {
+  const nodeID = treeDocumentNodeID(documentEntry.id);
+  const node = createExpandableTreeNode(
+    nodeID,
+    documentEntry.documentTitle,
+    documentEntry.entries,
+    isTreeScopeCurrent({
+      documentID: documentEntry.id,
+      kind: "document",
+    }),
+    () => setTreeScope({ documentID: documentEntry.id, kind: "document" }),
+    { level: "document" },
+  );
+  const children = node.querySelector<HTMLElement>(".gallery-tree-children")!;
+  for (const attachment of documentEntry.attachments) {
+    children.append(
+      createAttachmentTreeNode(
+        documentEntry.id,
+        documentEntry.documentTitle,
+        attachment,
+        documentEntry.attachments.length === 1,
+      ),
+    );
+  }
+  return node;
+}
+
+function createAttachmentTreeNode(
+  documentID: string,
+  documentTitle: string,
+  attachment: FigureGalleryTreeAttachment,
+  onlyAttachment: boolean,
+): HTMLElement {
+  const nodeID = treeAttachmentNodeID(documentID, attachment.attachmentKey);
+  const node = createExpandableTreeNode(
+    nodeID,
+    attachment.attachmentTitle,
+    attachment.entries,
+    isTreeScopeCurrent({
+      attachmentKey: attachment.attachmentKey,
+      documentID,
+      kind: "attachment",
+    }),
+    () =>
+      setTreeScope({
+        attachmentKey: attachment.attachmentKey,
+        documentID,
+        kind: "attachment",
+      }),
+    {
+      accessibleLabel: `${documentTitle} — ${attachment.attachmentTitle}`,
+      compactSingleAttachment: onlyAttachment,
+      hideSummary: onlyAttachment,
+      level: "attachment",
+      typeLabel: "PDF",
+    },
+  );
+  node.classList.toggle("is-only-attachment", onlyAttachment);
+  const children = node.querySelector<HTMLElement>(".gallery-tree-children")!;
+  for (const page of attachment.pages) {
+    children.append(
+      createPageTreeNode(documentID, attachment.attachmentKey, page),
+    );
+  }
+  return node;
+}
+
+function createPageTreeNode(
+  documentID: string,
+  attachmentKey: string,
+  page: FigureGalleryTreePage,
+): HTMLElement {
+  const scope: GalleryTreeScope = {
+    attachmentKey,
+    documentID,
+    kind: "page",
+    pageIndex: page.pageIndex,
+  };
+  const node = createExpandableTreeNode(
+    treePageNodeID(documentID, attachmentKey, page.pageIndex),
+    page.pageLabel,
+    page.entries,
+    isTreeScopeCurrent(scope),
+    () => setTreeScope(scope),
+    { compact: true, level: "page" },
+  );
+  const children = node.querySelector<HTMLElement>(".gallery-tree-children")!;
+  for (const resultKind of ["figure", "table", "formula"] as const) {
+    const entries = page.entries.filter((entry) => entry.kind === resultKind);
+    if (!entries.length) continue;
+    children.append(
+      createResultKindTreeNode(
+        documentID,
+        attachmentKey,
+        page.pageIndex,
+        resultKind,
+        entries,
+      ),
+    );
+  }
+  return node;
+}
+
+function createResultKindTreeNode(
+  documentID: string,
+  attachmentKey: string,
+  pageIndex: number,
+  resultKind: FigureResultKind,
+  entries: readonly FigureGalleryEntry[],
+): HTMLElement {
+  const node = document.createElement("div");
+  node.className = "gallery-tree-node is-leaf is-result-kind";
+  const scope: GalleryTreeScope = {
+    attachmentKey,
+    documentID,
+    kind: "type",
+    pageIndex,
+    resultKind,
+  };
+  const label =
+    filterLabels?.treeKindLabels[resultKind] ??
+    filterLabels?.kindLabels[resultKind] ??
+    resultKind;
+  node.append(
+    createTreeScopeButton(
+      label,
+      entries,
+      isTreeScopeCurrent(scope),
+      () => setTreeScope(scope),
+      { compact: true },
+    ),
+  );
+  return node;
+}
+
+function createExpandableTreeNode(
+  nodeID: string,
+  label: string,
+  entries: readonly FigureGalleryEntry[],
+  current: boolean,
+  select: () => void,
+  options: {
+    accessibleLabel?: string;
+    compact?: boolean;
+    compactSingleAttachment?: boolean;
+    hideSummary?: boolean;
+    level: "attachment" | "document" | "page";
+    typeLabel?: string;
+  },
+): HTMLElement {
+  const expanded = expandedTreeNodeIDs.has(nodeID);
+  const node = document.createElement("div");
+  node.className = `gallery-tree-node is-${options.level}`;
+  node.classList.toggle("is-expanded", expanded);
+  node.dataset.nodeId = nodeID;
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "gallery-tree-toggle";
+  toggle.setAttribute("aria-expanded", String(expanded));
+  setTreeToggleLabel(toggle, label, expanded);
+  const children = document.createElement("div");
+  children.id = `gallery-tree-children-${nodeID}`;
+  children.className = "gallery-tree-children";
+  toggle.setAttribute("aria-controls", children.id);
+  toggle.addEventListener("click", () => {
+    const nextExpanded = !expandedTreeNodeIDs.has(nodeID);
+    if (nextExpanded) expandedTreeNodeIDs.add(nodeID);
+    else expandedTreeNodeIDs.delete(nodeID);
+    node.classList.toggle("is-expanded", nextExpanded);
+    toggle.setAttribute("aria-expanded", String(nextExpanded));
+    setTreeToggleLabel(toggle, label, nextExpanded);
+  });
+  node.append(
+    toggle,
+    createTreeScopeButton(label, entries, current, select, {
+      accessibleLabel: options.accessibleLabel,
+      compact: options.compact,
+      compactSingleAttachment: options.compactSingleAttachment,
+      hideSummary: options.hideSummary,
+      typeLabel: options.typeLabel,
+    }),
+    children,
+  );
+  return node;
+}
+
+function setTreeToggleLabel(
+  toggle: HTMLButtonElement,
+  label: string,
+  expanded: boolean,
+): void {
+  const messageID = expanded
+    ? "gallery-tree-collapse-node"
+    : "gallery-tree-expand-node";
+  const localization = getLocalization();
+  if (localization) {
+    localization.setAttributes(toggle, `${L10N_PREFIX}${messageID}`, {
+      title: label,
+    });
+    return;
+  }
+  const fallback = `${expanded ? "Collapse" : "Expand"} ${label}`;
+  toggle.title = fallback;
+  toggle.setAttribute("aria-label", fallback);
+}
+
+function createTreeScopeButton(
+  label: string,
+  entries: readonly FigureGalleryEntry[],
+  current: boolean,
+  select: () => void,
+  options: {
+    accessibleLabel?: string;
+    compact?: boolean;
+    compactSingleAttachment?: boolean;
+    hideSummary?: boolean;
+    typeLabel?: string;
+  } = {},
+): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "gallery-tree-scope";
+  button.classList.toggle("is-compact", options.compact === true);
+  button.setAttribute("aria-current", String(current));
+  button.title = label;
+  if (options.accessibleLabel) {
+    button.setAttribute("aria-label", options.accessibleLabel);
+    button.title = options.accessibleLabel;
+  }
+  button.append(createTreeScopeContent(label, entries, options));
+  button.addEventListener("click", select);
+  return button;
+}
+
+function createTreeScopeContent(
+  label: string,
+  entries: readonly FigureGalleryEntry[],
+  options: {
+    accessibleLabel?: string;
+    compact?: boolean;
+    compactSingleAttachment?: boolean;
+    hideSummary?: boolean;
+    typeLabel?: string;
+  } = {},
+): DocumentFragment {
+  const fragment = document.createDocumentFragment();
+  const heading = document.createElement("span");
+  heading.className = "gallery-tree-scope-heading";
+  const text = textElement("span", label);
+  text.className = "gallery-tree-label";
+  text.classList.toggle(
+    "is-visually-hidden",
+    options.compactSingleAttachment === true,
+  );
+  heading.append(text);
+  if (options.typeLabel) {
+    const badge = textElement("span", options.typeLabel);
+    badge.className = "gallery-tree-type-badge";
+    heading.append(badge);
+  }
+  fragment.append(heading);
+  if (!options.hideSummary) {
+    fragment.append(createTreeSummary(entries, options.compact));
+  }
+  return fragment;
+}
+
+function createTreeSummary(
+  entries: readonly FigureGalleryEntry[],
+  compact = false,
+): HTMLElement {
+  const summary = summarizeTreeEntries(entries);
+  const container = document.createElement("span");
+  container.className = "gallery-tree-summary";
+  if (compact) {
+    container.classList.add("is-compact");
+    const resultCount = document.createElement("span");
+    resultCount.className = "gallery-tree-metric is-result-count";
+    setLocalizedText(resultCount, "gallery-tree-result-count", {
+      count: entries.length,
+    });
+    container.append(resultCount);
+    return container;
+  }
+  const labels = filterLabels;
+  const metrics: Array<{ className: string; count?: number; text: string }> = [
+    {
+      className: "is-figure",
+      count: summary.figures,
+      text: `${labels?.treeKindLabels.figure ?? "Figures"} ${summary.figures}`,
+    },
+    {
+      className: "is-table",
+      count: summary.tables,
+      text: `${labels?.treeKindLabels.table ?? "Tables"} ${summary.tables}`,
+    },
+    {
+      className: "is-formula",
+      count: summary.formulae,
+      text: `${labels?.treeKindLabels.formula ?? "Formulae"} ${summary.formulae}`,
+    },
+    {
+      className: "is-unrecognized",
+      count: summary.unrecognized,
+      text: `${labels?.treeFormulaStatusLabels.unrecognized ?? "Unrecognized"} ${summary.unrecognized}`,
+    },
+    {
+      className: "is-review",
+      count: summary.pending,
+      text: `${labels?.treeFormulaStatusLabels.review ?? "Needs review"} ${summary.pending}`,
+    },
+    {
+      className: "is-approved",
+      count: summary.approved,
+      text: `${labels?.treeFormulaStatusLabels.approved ?? "Approved"} ${summary.approved}`,
+    },
+    {
+      className: "is-size",
+      text: formatCompactBytes(summary.bytes),
+    },
+  ];
+  const details = document.createElement("span");
+  details.className = "gallery-tree-metric-list";
+  const accessibleMetrics: string[] = [];
+  for (const metric of metrics) {
+    if (metric.count === 0) continue;
+    const item = textElement("span", metric.text);
+    item.className = `gallery-tree-metric ${metric.className}`;
+    accessibleMetrics.push(metric.text);
+    if (metric.className === "is-size") container.append(item);
+    else details.append(item);
+  }
+  container.prepend(details);
+  container.title = accessibleMetrics.join(" · ");
+  return container;
+}
+
+function setTreeScope(scope: GalleryTreeScope): void {
+  treeScope = scope;
+  if (scope.kind !== "all") {
+    expandedTreeNodeIDs.add(treeDocumentNodeID(scope.documentID));
+    if (scope.kind !== "document") {
+      expandedTreeNodeIDs.add(
+        treeAttachmentNodeID(scope.documentID, scope.attachmentKey),
+      );
+      if (scope.kind === "page" || scope.kind === "type") {
+        expandedTreeNodeIDs.add(
+          treePageNodeID(
+            scope.documentID,
+            scope.attachmentKey,
+            scope.pageIndex,
+          ),
+        );
+      }
+    }
+  }
+  applyFilters();
+}
+
+function isTreeScopeCurrent(scope: GalleryTreeScope): boolean {
+  if (scope.kind !== treeScope.kind) return false;
+  switch (scope.kind) {
+    case "all":
+      return true;
+    case "document":
+      return (
+        treeScope.kind === "document" &&
+        scope.documentID === treeScope.documentID
+      );
+    case "attachment":
+      return (
+        treeScope.kind === "attachment" &&
+        scope.documentID === treeScope.documentID &&
+        scope.attachmentKey === treeScope.attachmentKey
+      );
+    case "page":
+      return (
+        treeScope.kind === "page" &&
+        scope.documentID === treeScope.documentID &&
+        scope.attachmentKey === treeScope.attachmentKey &&
+        scope.pageIndex === treeScope.pageIndex
+      );
+    case "type":
+      return (
+        treeScope.kind === "type" &&
+        scope.documentID === treeScope.documentID &&
+        scope.attachmentKey === treeScope.attachmentKey &&
+        scope.pageIndex === treeScope.pageIndex &&
+        scope.resultKind === treeScope.resultKind
+      );
+  }
+}
+
+function treeDocumentNodeID(documentID: string): string {
+  return `document:${documentID}`;
+}
+
+function treeAttachmentNodeID(
+  documentID: string,
+  attachmentKey: string,
+): string {
+  return `attachment:${documentID}:${attachmentKey}`;
+}
+
+function treePageNodeID(
+  documentID: string,
+  attachmentKey: string,
+  pageIndex: number,
+): string {
+  return `page:${documentID}:${attachmentKey}:${pageIndex}`;
+}
+
+function getTreeAllLabel(): string {
+  return (
+    elements.documentFilter.options
+      .item(0)
+      ?.textContent?.replace(/\s*\(\d+\)\s*$/, "") || "All documents"
+  );
+}
+
+function summarizeTreeEntries(entries: readonly FigureGalleryEntry[]): {
+  approved: number;
+  bytes: number;
+  figures: number;
+  formulae: number;
+  pending: number;
+  tables: number;
+  unrecognized: number;
+} {
+  let figures = 0;
+  let tables = 0;
+  let formulae = 0;
+  let unrecognized = 0;
+  let pending = 0;
+  let approved = 0;
+  let bytes = 0;
+  for (const entry of entries) {
+    bytes += Math.max(0, entry.imageBytes || 0);
+    if (entry.kind === "figure") figures++;
+    else if (entry.kind === "table") tables++;
+    else {
+      formulae++;
+      const status = getFigureGalleryFormulaDisplayStatus(entry);
+      if (status === "unrecognized") unrecognized++;
+      else if (status === "approved") approved++;
+      else if (status === "provisional" || status === "needs-human") {
+        pending++;
+      }
+    }
+  }
+  return {
+    approved,
+    bytes,
+    figures,
+    formulae,
+    pending,
+    tables,
+    unrecognized,
+  };
+}
+
+function formatCompactBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
 function renderResults(
@@ -1266,8 +2564,15 @@ function renderResults(
   );
   elements.galleryGrid.classList.toggle(
     "is-waterfall",
-    viewMode === "waterfall",
+    viewMode !== "document-columns",
   );
+  elements.galleryWorkspace.classList.toggle(
+    "is-document-tree",
+    viewMode === "document-tree",
+  );
+  elements.documentTreePanel.hidden = viewMode !== "document-tree";
+  elements.documentFilter.closest<HTMLElement>(".gallery-field")!.hidden =
+    viewMode === "document-tree";
   applyGalleryDimensionVariables();
   setLocalizedText(elements.resultCount, "gallery-result-count", {
     filtered: filteredEntries.length,
@@ -1285,6 +2590,7 @@ function renderResults(
   }
 
   setVisible(elements.state, false);
+  setVisible(elements.galleryWorkspace, true);
   setVisible(elements.galleryGrid, true);
   if (viewMode === "document-columns") {
     createComparisonBoard(
@@ -1387,7 +2693,7 @@ function installGalleryResizeObserver(): void {
   galleryResizeObserver = new ResizeObserver(() => {
     if (disposed || elements.galleryGrid.hidden) return;
     applyGalleryDimensionVariables();
-    if (viewMode !== "waterfall") {
+    if (viewMode === "document-columns") {
       scheduleComparisonThumbnailFormulaFit();
       return;
     }
@@ -1980,6 +3286,7 @@ function createCard(
   card.draggable = comparison;
   card.dataset.kind = entry.kind;
   card.dataset.id = entry.id;
+  card.classList.toggle("is-selected", selectedEntryIDs.has(entry.id));
   card.tabIndex = 0;
   card.setAttribute("role", "button");
 
@@ -2028,12 +3335,28 @@ function createCard(
   const page = document.createElement("span");
   setLocalizedText(page, "gallery-page", { page: entry.pageLabel });
   meta.append(page);
+  if (entry.kind === "formula") {
+    const reference = document.createElement("span");
+    setLocalizedText(
+      reference,
+      entry.paperReference
+        ? "gallery-paper-reference"
+        : "gallery-paper-reference-missing",
+      entry.paperReference ? { reference: entry.paperReference } : undefined,
+    );
+    meta.append(reference);
+    const status = document.createElement("span");
+    status.className = "gallery-formula-status";
+    setGalleryFormulaStatusText(status, entry);
+    meta.append(status);
+  }
   const caption = document.createElement("p");
   caption.className = "gallery-caption";
   setHighlightedText(caption, entry.comment);
   caption.title = entry.comment;
   if (comparison) body.append(labels, meta, caption);
   else body.append(labels, title, meta, caption);
+  card.append(createFormulaSelectionControl(entry));
   card.append(media, body);
 
   card.addEventListener(
@@ -2041,6 +3364,26 @@ function createCard(
     () => void openSource(card, entry.id, version),
   );
   card.addEventListener("keydown", (event) => {
+    if (
+      event.key === "ContextMenu" ||
+      (event.shiftKey && event.key === "F10")
+    ) {
+      event.preventDefault();
+      const bounds = card.getBoundingClientRect();
+      const requestID = ++galleryContextMenuRequestID;
+      void openGalleryContextMenu(
+        { entryID: entry.id },
+        Math.round(
+          window.screenX + bounds.left + Math.min(36, bounds.width / 2),
+        ),
+        Math.round(
+          window.screenY + bounds.top + Math.min(36, bounds.height / 2),
+        ),
+        version,
+        requestID,
+      ).catch(logGalleryError);
+      return;
+    }
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
     void openSource(card, entry.id, version);
@@ -2048,42 +3391,125 @@ function createCard(
   return card;
 }
 
-function applyFormulaLatexUpdate(entryID: string, latex: string): void {
+function setGalleryFormulaStatusText(
+  element: HTMLElement,
+  entry: FigureGalleryEntry,
+): void {
+  const formulaStatus = getFigureGalleryFormulaDisplayStatus(entry);
+  setLocalizedText(
+    element,
+    formulaStatus === "approved"
+      ? "gallery-formula-status-approved"
+      : formulaStatus === "rejected"
+        ? "gallery-formula-status-rejected"
+        : formulaStatus === "stale"
+          ? "gallery-formula-status-stale"
+          : formulaStatus === "unrecognized"
+            ? "gallery-formula-status-unrecognized"
+            : "gallery-formula-status-review",
+  );
+}
+
+function createFormulaSelectionControl(
+  entry: FigureGalleryEntry,
+): HTMLLabelElement {
+  const control = document.createElement("label");
+  control.className = "gallery-formula-selection-control";
+  const checkbox = document.createElement("input");
+  checkbox.className = "gallery-formula-checkbox";
+  checkbox.type = "checkbox";
+  checkbox.dataset.entryId = entry.id;
+  checkbox.checked = selectedEntryIDs.has(entry.id);
+  checkbox.disabled = libraryControlsDisabled || formulaRecognitionBusy;
+  setLocalizedControl(checkbox, "gallery-select-entry", "Select this result");
+  const indicator = document.createElement("span");
+  indicator.setAttribute("aria-hidden", "true");
+  control.append(checkbox, indicator);
+  control.draggable = false;
+  checkbox.draggable = false;
+  control.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  control.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    toggleFormulaSelection(entry.id, !selectedEntryIDs.has(entry.id));
+  });
+  for (const eventName of ["dblclick", "keydown"]) {
+    control.addEventListener(eventName, (event) => event.stopPropagation());
+  }
+  control.addEventListener("dragstart", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  return control;
+}
+
+function applyFormulaLatexUpdate(update: FigureGalleryFormulaUpdate): void {
   if (disposed) return;
   libraryLoader?.updatePendingSnapshot(({ entries }) => {
-    updateFormulaLatexEntry(entries, entryID, latex);
+    updateFormulaLatexEntry(entries, update);
   });
-  const entry = entriesByID.get(entryID);
-  if (!entry || entry.kind !== "formula") return;
-  entry.latex = latex || undefined;
+  if (update.latex) selectedEntryIDs.delete(update.entryID);
+  const entry = entriesByID.get(update.entryID);
+  if (!entry || entry.kind !== "formula") {
+    updateFormulaSelectionToolbar();
+    return;
+  }
+  applyFormulaGalleryUpdate(entry, update);
+  renderDocumentTree(facetFilteredEntries);
   if (viewMode === "document-columns") {
     const viewport = captureGalleryViewport();
     renderResults();
     restoreGalleryViewport(viewport);
+    updateFormulaSelectionToolbar();
     return;
   }
   const card = galleryRenderedCards.find(
-    (candidate) => candidate.dataset.id === entryID,
+    (candidate) => candidate.dataset.id === update.entryID,
   );
   const media = card?.querySelector<HTMLElement>(".gallery-media");
-  if (!media) return;
+  if (!media) {
+    updateFormulaSelectionToolbar();
+    return;
+  }
   const image = media.querySelector<HTMLImageElement>(".gallery-image");
   if (image) {
     imageObserver?.unobserve(image);
     imageLoader?.unregister(image);
   }
-  if (latex) renderGalleryFormula(media, latex);
+  if (update.latex) renderGalleryFormula(media, update.latex);
   else renderGalleryImage(media, entry);
-  if (viewMode === "waterfall") reflowGalleryColumns(galleryColumnCount);
+  const formulaStatus = card?.querySelector<HTMLElement>(
+    ".gallery-formula-status",
+  );
+  if (formulaStatus) setGalleryFormulaStatusText(formulaStatus, entry);
+  const selectionControl = card?.querySelector(
+    ".gallery-formula-selection-control",
+  );
+  if (card && !selectionControl)
+    card.prepend(createFormulaSelectionControl(entry));
+  card?.classList.toggle("is-selected", selectedEntryIDs.has(update.entryID));
+  reflowGalleryColumns(galleryColumnCount);
+  updateFormulaSelectionToolbar();
 }
 
 function updateFormulaLatexEntry(
   entries: readonly FigureGalleryEntry[],
-  entryID: string,
-  latex: string,
+  update: FigureGalleryFormulaUpdate,
 ): void {
-  const entry = entries.find(({ id }) => id === entryID);
-  if (entry?.kind === "formula") entry.latex = latex || undefined;
+  const entry = entries.find(({ id }) => id === update.entryID);
+  if (entry?.kind === "formula") applyFormulaGalleryUpdate(entry, update);
+}
+
+function applyFormulaGalleryUpdate(
+  entry: FigureGalleryEntry,
+  update: FigureGalleryFormulaUpdate,
+): void {
+  entry.latex = update.latex || undefined;
+  entry.formulaHumanApproved = update.formulaHumanApproved;
+  entry.formulaStatus = update.formulaStatus;
 }
 
 function renderGalleryImage(
@@ -2218,6 +3644,10 @@ async function openSource(
 
 function dispose(): void {
   disposed = true;
+  galleryRefreshRequestID++;
+  galleryRefreshContext = undefined;
+  formulaRecognitionController?.abort();
+  formulaRecognitionController = undefined;
   closeGalleryContextMenu();
   activeDrag = undefined;
   galleryDragPointer = undefined;
@@ -2231,6 +3661,7 @@ function dispose(): void {
     comparisonFormulaFitFrame = undefined;
   }
   window.clearTimeout(searchTimer);
+  window.clearTimeout(documentTreeSearchTimer);
   window.clearTimeout(galleryResizeTimer);
   libraryLoader?.cancel();
   unsubscribeFormulaLatex?.();
@@ -2244,6 +3675,7 @@ function dispose(): void {
 
 function showState(kind: string, messageID: string): void {
   setVisible(elements.galleryGrid, false);
+  setVisible(elements.galleryWorkspace, false);
   setVisible(elements.state, true);
   elements.state.dataset.kind = kind;
   setLocalizedText(elements.stateMessage, messageID);
@@ -2259,17 +3691,23 @@ function setVisible(element: HTMLElement, visible: boolean): void {
 }
 
 function setControlsDisabled(disabled: boolean): void {
-  const controls = document.querySelectorAll("button, input, select");
-  for (let index = 0; index < controls.length; index++) {
-    const control = controls.item(index) as
-      | HTMLButtonElement
-      | HTMLInputElement
-      | HTMLSelectElement
-      | null;
-    if (!control) continue;
-    if (control === elements.toolbarToggle) continue;
+  libraryControlsDisabled = disabled;
+  for (const control of [
+    elements.collectionFilter,
+    elements.documentFilter,
+    elements.documentTreeSearch,
+    elements.keywordFilter,
+    elements.layoutModeToggle,
+    elements.refresh,
+    elements.resetFilters,
+    elements.scaleRange,
+    elements.scaleToggle,
+    elements.typeFilter,
+    elements.yearFilter,
+  ]) {
     control.disabled = disabled;
   }
+  updateFormulaSelectionToolbar();
 }
 
 function showError(error: unknown): void {
@@ -2307,6 +3745,12 @@ function setLocalizedText(
       element.textContent = text;
     });
   }
+}
+
+function clearLocalizedText(element: HTMLElement): void {
+  element.removeAttribute("data-l10n-id");
+  element.removeAttribute("data-l10n-args");
+  element.textContent = "";
 }
 
 function setLocalizedControl(

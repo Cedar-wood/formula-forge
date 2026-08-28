@@ -5,7 +5,13 @@ import {
   type FigureGalleryImage,
   type FigureGallerySnapshot,
 } from "../../domain/figureGallery";
+import {
+  isFormulaCaseHumanApproved,
+  type FormulaCase,
+} from "../../domain/formulaCases";
+import { normalizeFormulaPaperReference } from "../../domain/formulaReview";
 import type { Rect } from "../../domain/layout";
+import { resolveAttachmentTitle } from "../../utils/attachmentTitle";
 import {
   createZoteroFigureGalleryPlatform,
   type FigureGalleryPlatform,
@@ -16,6 +22,9 @@ const INDEX_CONCURRENCY = 4;
 
 interface FigureGalleryResultStore {
   list(item: Zotero.Item): Promise<StoredFigureResult[]>;
+  listFormulaCases?(
+    item: Zotero.Item,
+  ): Promise<Array<{ formulaCase: FormulaCase; result: StoredFigureResult }>>;
   listIndexedAttachmentKeys(libraryID: number): Promise<string[]>;
 }
 
@@ -91,6 +100,18 @@ export class FigureGalleryIndex {
         this.activeLoads.delete(libraryID);
       }
     }
+  }
+
+  public async loadEntry(
+    libraryID: number,
+    attachmentKey: string,
+    resultID: string,
+  ): Promise<FigureGalleryEntry | undefined> {
+    const indexed = await this.loadAttachment(libraryID, attachmentKey);
+    const match = indexed.find(({ entry }) => entry.resultID === resultID);
+    if (!match) return undefined;
+    this.sources.set(match.entry.id, match.source);
+    return match.entry;
   }
 
   private async buildLibrarySnapshot(
@@ -206,42 +227,121 @@ export class FigureGalleryIndex {
       const year = extractFigureGalleryYear(
         documentItem.getField("date", true),
       );
-      const results = await this.resultStore.list(attachment);
-      return results.map((result) => {
-        const id = `${libraryID}:${attachment.key}:${result.id}`;
-        return {
-          entry: {
-            attachmentID: attachment.id,
-            collectionIDs: collectionPairs.map((pair) => pair.id),
-            collectionNames: collectionPairs.map((pair) => pair.name),
-            comment: result.comment,
-            documentItemID: documentItem.id,
-            documentTitle,
-            id,
-            kind: result.kind,
-            ...(result.latex === undefined ? {} : { latex: result.latex }),
-            libraryID,
-            pageIndex: result.pageIndex,
-            pageLabel: result.pageLabel || String(result.pageIndex + 1),
-            rect: [...result.rect] as Rect,
-            tag: result.tag,
-            year,
-          },
-          source: {
-            attachmentID: attachment.id,
-            imagePath: result.imagePath,
-            libraryID,
-            pageIndex: result.pageIndex,
-            rect: [...result.rect] as Rect,
-          },
-        };
-      });
+      const creatorNames = getFigureGalleryCreatorNames(documentItem);
+      const [results, formulaResults] = await Promise.all([
+        this.resultStore.list(attachment),
+        this.resultStore.listFormulaCases?.(attachment) ?? Promise.resolve([]),
+      ]);
+      const formulaCases = new Map(
+        formulaResults.map(({ formulaCase }) => [
+          formulaCase.resultId,
+          formulaCase,
+        ]),
+      );
+      const attachmentTitle = resolveAttachmentTitle(attachment);
+      return await Promise.all(
+        results.map(async (result) => {
+          const id = `${libraryID}:${attachment.key}:${result.id}`;
+          const formulaCase = formulaCases.get(result.id);
+          const paperReference =
+            result.kind === "formula"
+              ? normalizeFormulaPaperReference(
+                  result.detectedComment ?? result.comment,
+                )
+              : undefined;
+          const imageBytes = await this.readImageSize(result.imagePath);
+          return {
+            entry: {
+              attachmentID: attachment.id,
+              attachmentKey: attachment.key,
+              attachmentTitle,
+              collectionIDs: collectionPairs.map((pair) => pair.id),
+              collectionNames: collectionPairs.map((pair) => pair.name),
+              comment: result.comment,
+              ...(creatorNames.length ? { creatorNames } : {}),
+              documentItemID: documentItem.id,
+              documentItemKey: documentItem.key,
+              documentTitle,
+              ...(formulaCase
+                ? {
+                    formulaHumanApproved:
+                      isFormulaCaseHumanApproved(formulaCase),
+                    formulaStatus: formulaCase.status,
+                  }
+                : result.kind === "formula"
+                  ? {
+                      formulaHumanApproved: false,
+                      formulaStatus: "unrecognized" as const,
+                    }
+                  : {}),
+              id,
+              imageBytes,
+              kind: result.kind,
+              ...(result.latex === undefined ? {} : { latex: result.latex }),
+              libraryID,
+              ...(paperReference === undefined ? {} : { paperReference }),
+              pageIndex: result.pageIndex,
+              pageLabel: result.pageLabel || String(result.pageIndex + 1),
+              rect: [...result.rect] as Rect,
+              resultID: result.id,
+              tag: result.tag,
+              year,
+            },
+            source: {
+              attachmentID: attachment.id,
+              imagePath: result.imagePath,
+              libraryID,
+              pageIndex: result.pageIndex,
+              rect: [...result.rect] as Rect,
+            },
+          };
+        }),
+      );
     } catch (error) {
       const resolved = toError(error);
       this.platform.logError(resolved);
       throw resolved;
     }
   }
+
+  private async readImageSize(path: string): Promise<number> {
+    if (!this.platform.statFile) return 0;
+    try {
+      const { size } = await this.platform.statFile(path);
+      return Number.isSafeInteger(size) && size >= 0 ? size : 0;
+    } catch (error) {
+      this.platform.logError(toError(error));
+      return 0;
+    }
+  }
+}
+
+function getFigureGalleryCreatorNames(item: Zotero.Item): string[] {
+  const jsonCreators = item.getCreatorsJSON?.() ?? [];
+  const creators = jsonCreators.length
+    ? jsonCreators
+    : (item.getCreators?.() ?? []);
+  return [
+    ...new Set(
+      creators
+        .map((creator) => {
+          const record = creator as {
+            firstName?: unknown;
+            lastName?: unknown;
+            name?: unknown;
+          };
+          if (typeof record.name === "string" && record.name.trim()) {
+            return record.name.trim();
+          }
+          const firstName =
+            typeof record.firstName === "string" ? record.firstName.trim() : "";
+          const lastName =
+            typeof record.lastName === "string" ? record.lastName.trim() : "";
+          return `${firstName} ${lastName}`.trim();
+        })
+        .filter(Boolean),
+    ),
+  ];
 }
 
 function compareFigureGalleryEntries(

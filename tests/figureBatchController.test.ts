@@ -15,7 +15,7 @@ const controllerSource = readFileSync(
   "utf8",
 );
 
-test("keeps the PDF Figure menu enabled while a batch is running", () => {
+test("keeps the Formula Forge menu enabled while a batch is running", () => {
   assert.doesNotMatch(controllerSource, /isDisabled/);
   assert.match(controllerSource, /batch-progress-already-running/);
 });

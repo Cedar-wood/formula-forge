@@ -20,9 +20,10 @@ export function setFigureGalleryImageScale(value: number): void {
 }
 
 export function getFigureGalleryViewMode(): FigureGalleryViewMode {
-  return getPref("galleryViewMode") === "document-columns"
-    ? "document-columns"
-    : "waterfall";
+  const stored = getPref("galleryViewMode");
+  return stored === "document-columns" || stored === "waterfall"
+    ? stored
+    : "document-tree";
 }
 
 export function setFigureGalleryViewMode(mode: FigureGalleryViewMode): void {

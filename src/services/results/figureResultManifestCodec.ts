@@ -9,9 +9,10 @@ import {
 import type { Rect } from "../../domain/layout";
 
 // Owns the versioned on-disk contract; filesystem and host I/O stay in the store.
-export const FIGURE_RESULT_MANIFEST_SCHEMA_VERSION = 6;
+export const FIGURE_RESULT_MANIFEST_SCHEMA_VERSION = 7;
 
 const LATEX_SCHEMA_VERSION = 6;
+const DETACHED_FORMULA_CASE_SCHEMA_VERSION = 7;
 const IMAGE_CACHE_SCHEMA_VERSION = 3;
 const TRANSLATION_SCHEMA_VERSION = 2;
 const LEGACY_SCHEMA_VERSION = 1;
@@ -111,7 +112,7 @@ export function decodeFigureResultManifest(
       );
     }
     const result = { ...candidate };
-    if (value.schemaVersion < LATEX_SCHEMA_VERSION) delete result.latex;
+    if (value.schemaVersion !== LATEX_SCHEMA_VERSION) delete result.latex;
     if (resultIDs.has(result.id)) {
       throw new FigureResultManifestParseError("contains duplicate result IDs");
     }
@@ -159,21 +160,19 @@ export function createEmptyFigureResultManifest(
 export function createFigureResultManifest(
   options: CreateFigureResultManifestOptions,
 ): FigureResultManifest {
+  const results = options.results.map(withoutPersistedLatex);
   return {
     analysisIdentity: normalizeFigureResultAnalysisIdentity(
       options.analysisIdentity,
     ),
     attachmentKey: options.attachmentKey,
-    imageCache: pruneFigureResultImageCache(
-      options.imageCache ?? {},
-      options.results,
-    ),
+    imageCache: pruneFigureResultImageCache(options.imageCache ?? {}, results),
     libraryID: options.libraryID,
-    results: options.results,
+    results,
     schemaVersion: FIGURE_RESULT_MANIFEST_SCHEMA_VERSION,
     translations: pruneFigureResultTranslationCache(
       options.translations,
-      options.results,
+      results,
     ),
     updatedAt: options.updatedAt,
   };
@@ -397,10 +396,13 @@ function isFigureResultRecord(
       result.kind === "formula" ||
       result.kind === "table") &&
     (schemaVersion < LATEX_SCHEMA_VERSION ||
-      result.latex === undefined ||
-      (result.kind === "formula" &&
-        typeof result.latex === "string" &&
-        result.latex.trim().length > 0)) &&
+      (schemaVersion < DETACHED_FORMULA_CASE_SCHEMA_VERSION &&
+        (result.latex === undefined ||
+          (result.kind === "formula" &&
+            typeof result.latex === "string" &&
+            result.latex.trim().length > 0))) ||
+      (schemaVersion >= DETACHED_FORMULA_CASE_SCHEMA_VERSION &&
+        result.latex === undefined)) &&
     typeof result.pageIndex === "number" &&
     Number.isInteger(result.pageIndex) &&
     result.pageIndex >= 0 &&
@@ -417,6 +419,13 @@ function isFigureResultRecord(
         tag: result.tag,
       })
   );
+}
+
+function withoutPersistedLatex(result: FigureResultRecord): FigureResultRecord {
+  if (result.latex === undefined) return { ...result };
+  const persisted = { ...result };
+  delete persisted.latex;
+  return persisted;
 }
 
 function parseTranslationCache(

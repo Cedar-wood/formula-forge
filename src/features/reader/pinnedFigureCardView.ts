@@ -18,7 +18,7 @@ const WHEEL_SENSITIVITY = 0.0015;
 const MAX_WHEEL_DELTA = 80;
 const POSITION_EPSILON = 0.1;
 const SCALE_EPSILON = 0.0005;
-const PINNED_LATEX_FONT_SIZE_PROPERTY = "--zoterofigure-pinned-latex-font-size";
+const PINNED_LATEX_FONT_SIZE_PROPERTY = "--formulaforge-pinned-latex-font-size";
 
 export interface PinnedFigureCard {
   cancelPendingSnapshotRefresh(): void;
@@ -136,7 +136,7 @@ export function preparePinnedFigureCardElement(
     availableWidth,
     sourceGeometry.width > 0 ? sourceGeometry.width : FALLBACK_WIDTH,
   );
-  element.classList.add("zoterofigure-pinned-card");
+  element.classList.add("formulaforge-pinned-card");
   element.style.left = "0px";
   element.style.top = "0px";
   element.style.transform = "translate3d(0, 0, 0)";
@@ -179,7 +179,7 @@ export function bindPinnedFigureCard(
   const document = element.ownerDocument;
   const root = document.documentElement;
   const baseBounds = element.getBoundingClientRect();
-  const media = element.querySelector<HTMLElement>(".zoterofigure-card-image");
+  const media = element.querySelector<HTMLElement>(".formulaforge-card-image");
   if (!media) throw new Error("Pinned card image container is missing");
   const initialCardSize: Size = {
     height: baseBounds.height,

@@ -1,7 +1,10 @@
 {
   "schemaVersion": 1,
   "modelName": "darknoah99/DocLayout-YOLO-DocStructBench-onnx",
-  "managedDirectory": "zotero-figure/models",
+  "license": "Apache-2.0",
+  "sourceUrl": "https://huggingface.co/darknoah99/DocLayout-YOLO-DocStructBench-onnx",
+  "sourceRevision": "4d795932fe90de7156b36683e075139beff350e1",
+  "managedDirectory": "formula-forge/models",
   "recommendedVariant": "optimized-q8-6c25a56c",
   "variants": [
     {

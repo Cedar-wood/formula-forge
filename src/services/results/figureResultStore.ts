@@ -2,17 +2,33 @@ import {
   createFigureResultRecord,
   getFigureResultFingerprint,
   getFigureResultID,
+  getFigureResultImageFingerprint,
   type DuplicateMode,
   type FigureResultAnalysisIdentity,
   type FigureResultRecord,
 } from "../../domain/figureResults";
+import type {
+  AppendFormulaCandidateInput,
+  AppendFormulaReviewInput,
+  DecideFormulaCandidateInput,
+  FormulaCase,
+  RecordFormulaRunInput,
+} from "../../domain/formulaCases";
 import type { AnnotationCandidate, Rect } from "../../domain/layout";
 import {
   OperationCancelledError,
   throwIfAborted,
 } from "../../utils/cancellation";
-import { KeyedAsyncMutex } from "../concurrency/keyedAsyncMutex";
 import { RECOMMENDED_MODEL } from "../model/modelCatalog";
+import {
+  createEmptyFormulaCase,
+  createLegacyFormulaCase,
+  getProjectedFormulaLatex,
+} from "../formula/cases/formulaCaseCodec";
+import {
+  FormulaRepository,
+  type FormulaCandidateAppendResult,
+} from "../formula/cases/formulaRepository";
 import * as manifestCodec from "./figureResultManifestCodec";
 import type {
   FigureResultImageCache,
@@ -21,9 +37,11 @@ import type {
   FigureResultTranslationCache,
 } from "./figureResultManifestCodec";
 import { ImageWriteTransaction } from "./imageWriteTransaction";
-
-const ROOT_DIRECTORY = "zotero-figure/results";
-const attachmentLocks = new KeyedAsyncMutex<string>();
+import {
+  acquireFigureResultAttachmentLock,
+  getFigureResultAttachmentDirectory,
+  getFigureResultResultsDirectory,
+} from "./figureResultAttachmentLocks";
 
 export const DEFAULT_FIGURE_RESULT_ANALYSIS_IDENTITY: FigureResultAnalysisIdentity =
   Object.freeze({
@@ -49,6 +67,7 @@ export interface StoredFigureResult extends FigureResultRecord {
 }
 
 export interface FormulaLatexState {
+  caseRevision?: number;
   imageIdentity: string;
   latex: string | null;
   result: StoredFigureResult;
@@ -83,8 +102,27 @@ export interface FigureResultStoreTimings {
   manifestWriteMs: number;
 }
 
+export interface StoredFormulaCandidateAppendResult extends FormulaCandidateAppendResult {
+  result: StoredFigureResult;
+}
+
+export interface StoredFormulaDecisionResult {
+  formulaCase: FormulaCase;
+  result: StoredFigureResult;
+}
+
+export interface StoredFormulaCaseResult {
+  formulaCase: FormulaCase;
+  result: StoredFigureResult;
+}
+
+interface LoadedFigureResultManifest extends FigureResultManifest {
+  formulaCases: Map<string, FormulaCase>;
+}
+
 export class FigureResultStore {
   private readonly analysisIdentity: FigureResultAnalysisIdentity;
+  private readonly formulaRepository = new FormulaRepository();
 
   constructor(options: FigureResultStoreOptions = {}) {
     this.analysisIdentity = manifestCodec.normalizeFigureResultAnalysisIdentity(
@@ -97,6 +135,28 @@ export class FigureResultStore {
     try {
       const manifest = await this.readManifest(item);
       return manifest.results.map((result) => this.withImagePath(item, result));
+    } finally {
+      release();
+    }
+  }
+
+  public async listFormulaCases(
+    item: Zotero.Item,
+  ): Promise<StoredFormulaCaseResult[]> {
+    const release = await this.acquireAttachmentLock(item);
+    try {
+      const manifest = await this.readManifest(item);
+      return manifest.results.flatMap((result) => {
+        if (result.kind !== "formula") return [];
+        const formulaCase =
+          manifest.formulaCases.get(result.id) ??
+          createEmptyFormulaCase(
+            result.id,
+            this.getFormulaImageIdentity(manifest, result),
+            getMigrationTimestamp(manifest.updatedAt),
+          );
+        return [{ formulaCase, result: this.withImagePath(item, result) }];
+      });
     } finally {
       release();
     }
@@ -135,13 +195,110 @@ export class FigureResultStore {
     }
   }
 
+  public async readFormulaCase(
+    item: Zotero.Item,
+    resultID: string,
+  ): Promise<FormulaCase | undefined> {
+    const release = await this.acquireAttachmentLock(item);
+    try {
+      const manifest = await this.readManifest(item);
+      const result = manifest.results.find(({ id }) => id === resultID);
+      if (result && result.kind !== "formula") {
+        throw new Error("Formula cases are only available for formula results");
+      }
+      return manifest.formulaCases.get(resultID);
+    } finally {
+      release();
+    }
+  }
+
+  public async appendFormulaCandidate(
+    item: Zotero.Item,
+    resultID: string,
+    input: AppendFormulaCandidateInput,
+  ): Promise<StoredFormulaCandidateAppendResult | undefined> {
+    const release = await this.acquireAttachmentLock(item);
+    try {
+      const manifest = await this.readManifest(item);
+      const existing = manifest.results.find(({ id }) => id === resultID);
+      if (!existing) return undefined;
+      if (existing.kind !== "formula") {
+        throw new Error(
+          "Formula candidates can only be saved for formula results",
+        );
+      }
+      const imageIdentity = this.getFormulaImageIdentity(manifest, existing);
+      if (imageIdentity !== input.expectedImageIdentity) {
+        throw new Error("Formula image changed during recognition or review");
+      }
+      const appended = await this.formulaRepository.appendCandidate(
+        this.getAttachmentDirectory(item),
+        resultID,
+        input,
+      );
+      const projected = this.projectFormulaResult(
+        existing,
+        appended.formulaCase,
+      );
+      return {
+        ...appended,
+        result: this.withImagePath(item, projected),
+      };
+    } finally {
+      release();
+    }
+  }
+
+  public async approveFormulaCandidate(
+    item: Zotero.Item,
+    resultID: string,
+    input: DecideFormulaCandidateInput,
+  ): Promise<StoredFormulaDecisionResult | undefined> {
+    return this.decideFormulaCandidate(item, resultID, input, "approve");
+  }
+
+  public async rejectFormulaCandidate(
+    item: Zotero.Item,
+    resultID: string,
+    input: DecideFormulaCandidateInput,
+  ): Promise<StoredFormulaDecisionResult | undefined> {
+    return this.decideFormulaCandidate(item, resultID, input, "reject");
+  }
+
+  public async appendFormulaReview(
+    item: Zotero.Item,
+    resultID: string,
+    input: AppendFormulaReviewInput,
+  ): Promise<StoredFormulaDecisionResult | undefined> {
+    return this.mutateFormulaCase(
+      item,
+      resultID,
+      input.expectedImageIdentity,
+      (directory) =>
+        this.formulaRepository.appendReview(directory, resultID, input),
+    );
+  }
+
+  public async recordFormulaRun(
+    item: Zotero.Item,
+    resultID: string,
+    input: RecordFormulaRunInput,
+  ): Promise<StoredFormulaDecisionResult | undefined> {
+    return this.mutateFormulaCase(
+      item,
+      resultID,
+      input.expectedImageIdentity,
+      (directory) =>
+        this.formulaRepository.recordRun(directory, resultID, input),
+    );
+  }
+
   public async listIndexedAttachmentKeys(libraryID: number): Promise<string[]> {
     if (!Number.isInteger(libraryID) || libraryID < 0) {
       throw new Error("Figure result library has an invalid ID");
     }
     const directory = PathUtils.join(
-      Zotero.DataDirectory.dir,
-      ...ROOT_DIRECTORY.split("/"),
+      getFigureResultResultsDirectory(),
       String(libraryID),
     );
     if (!(await IOUtils.exists(directory))) return [];
@@ -390,19 +547,24 @@ export class FigureResultStore {
       if (existing.latex === normalizedLatex) {
         return this.withImagePath(item, existing);
       }
-      const updated: FigureResultRecord = {
-        ...existing,
-        latex: normalizedLatex,
-      };
-      const results = manifest.results.map((result) =>
-        result.id === resultID ? updated : result,
+      if (!imageCacheEntry) {
+        throw new Error("Formula image identity is unavailable");
+      }
+      const imageIdentity =
+        manifestCodec.getFigureResultImageCacheIdentity(imageCacheEntry);
+      const appended = await this.formulaRepository.appendCandidate(
+        this.getAttachmentDirectory(item),
+        resultID,
+        {
+          expectedImageIdentity: imageIdentity,
+          expectedRevision: manifest.formulaCases.get(resultID)?.revision,
+          latex: normalizedLatex,
+          source: "human-edit",
+          supersedesCandidateId:
+            manifest.formulaCases.get(resultID)?.selectedCandidateId,
+        },
       );
-      await this.commit(
-        item,
-        results,
-        manifest.translations,
-        manifest.imageCache,
-      );
+      const updated = this.projectFormulaResult(existing, appended.formulaCase);
       return this.withImagePath(item, updated);
     } finally {
       release();
@@ -976,7 +1138,9 @@ export class FigureResultStore {
     return getFigureResultID(candidate);
   }
 
-  private async readManifest(item: Zotero.Item): Promise<FigureResultManifest> {
+  private async readManifest(
+    item: Zotero.Item,
+  ): Promise<LoadedFigureResultManifest> {
     const path = this.getManifestPath(item);
     if (!(await IOUtils.exists(path))) return this.emptyManifest(item);
     let source: string;
@@ -985,8 +1149,9 @@ export class FigureResultStore {
     } catch (error) {
       throw manifestReadError(item, "could not be read", error);
     }
+    let manifest: FigureResultManifest;
     try {
-      return manifestCodec.decodeFigureResultManifest(source, {
+      manifest = manifestCodec.decodeFigureResultManifest(source, {
         attachmentKey: item.key,
         libraryID: item.libraryID,
       });
@@ -996,16 +1161,82 @@ export class FigureResultStore {
       }
       throw error;
     }
+
+    const attachmentDirectory = this.getAttachmentDirectory(item);
+    const formulaCases = new Map<string, FormulaCase>();
+    let migratedLegacyLatex = false;
+    for (const result of manifest.results) {
+      if (result.kind !== "formula") continue;
+      const imageIdentity = this.getFormulaImageIdentity(manifest, result);
+      let formulaCase = await this.formulaRepository.read(
+        attachmentDirectory,
+        result.id,
+      );
+      if (
+        manifest.schemaVersion === 6 &&
+        result.latex &&
+        formulaCase === undefined
+      ) {
+        formulaCase = createLegacyFormulaCase(
+          result.id,
+          imageIdentity,
+          result.latex,
+          getMigrationTimestamp(manifest.updatedAt),
+        );
+        await this.formulaRepository.write(attachmentDirectory, formulaCase);
+      }
+      if (manifest.schemaVersion === 6 && result.latex) {
+        migratedLegacyLatex = true;
+      }
+      if (formulaCase && formulaCase.imageIdentity !== imageIdentity) {
+        formulaCase = await this.formulaRepository.updateImageIdentity(
+          attachmentDirectory,
+          result.id,
+          imageIdentity,
+        );
+      }
+      if (formulaCase) formulaCases.set(result.id, formulaCase);
+    }
+
+    if (migratedLegacyLatex) {
+      // Write the case first, then remove legacy LaTeX from the manifest. A
+      // crash between the moves is safe because the deterministic case is
+      // detected on the next read instead of creating a duplicate candidate.
+      await this.commit(
+        item,
+        manifest.results,
+        manifest.translations,
+        manifest.imageCache,
+      );
+      manifest = {
+        ...manifest,
+        results: manifest.results.map(withoutFormulaLatex),
+        schemaVersion: manifestCodec.FIGURE_RESULT_MANIFEST_SCHEMA_VERSION,
+      };
+    }
+
+    return {
+      ...manifest,
+      formulaCases,
+      results: manifest.results.map((result) =>
+        result.kind === "formula"
+          ? this.projectFormulaResult(result, formulaCases.get(result.id))
+          : result,
+      ),
+    };
   }
 
-  private emptyManifest(item: Zotero.Item): FigureResultManifest {
-    return manifestCodec.createEmptyFigureResultManifest(
-      {
-        attachmentKey: item.key,
-        libraryID: item.libraryID,
-      },
-      this.analysisIdentity,
-    );
+  private emptyManifest(item: Zotero.Item): LoadedFigureResultManifest {
+    return {
+      ...manifestCodec.createEmptyFigureResultManifest(
+        {
+          attachmentKey: item.key,
+          libraryID: item.libraryID,
+        },
+        this.analysisIdentity,
+      ),
+      formulaCases: new Map(),
+    };
   }
 
   private async commit(
@@ -1042,6 +1273,14 @@ export class FigureResultStore {
         manifestCodec.serializeFigureResultManifest(manifest),
       );
       await IOUtils.move(temporaryPath, path, { noOverwrite: false });
+      try {
+        await this.formulaRepository.prune(
+          this.getAttachmentDirectory(item),
+          new Set(results.map(({ id }) => id)),
+        );
+      } catch (error) {
+        Zotero.logError(toError(error));
+      }
     } finally {
       await removeTemporaryFile(temporaryPath);
       if (timings) timings.manifestWriteMs += Date.now() - startedAt;
@@ -1186,9 +1425,82 @@ export class FigureResultStore {
     });
   }
 
+  private async decideFormulaCandidate(
+    item: Zotero.Item,
+    resultID: string,
+    input: DecideFormulaCandidateInput,
+    decision: "approve" | "reject",
+  ): Promise<StoredFormulaDecisionResult | undefined> {
+    const release = await this.acquireAttachmentLock(item);
+    try {
+      const manifest = await this.readManifest(item);
+      const existing = manifest.results.find(({ id }) => id === resultID);
+      if (!existing) return undefined;
+      if (existing.kind !== "formula") {
+        throw new Error("Formula decisions require a formula result");
+      }
+      const imageIdentity = this.getFormulaImageIdentity(manifest, existing);
+      if (imageIdentity !== input.expectedImageIdentity) {
+        throw new Error("Formula image changed during recognition or review");
+      }
+      const formulaCase =
+        decision === "approve"
+          ? await this.formulaRepository.approveCandidate(
+              this.getAttachmentDirectory(item),
+              resultID,
+              input,
+            )
+          : await this.formulaRepository.rejectCandidate(
+              this.getAttachmentDirectory(item),
+              resultID,
+              input,
+            );
+      return {
+        formulaCase,
+        result: this.withImagePath(
+          item,
+          this.projectFormulaResult(existing, formulaCase),
+        ),
+      };
+    } finally {
+      release();
+    }
+  }
+
+  private async mutateFormulaCase(
+    item: Zotero.Item,
+    resultID: string,
+    expectedImageIdentity: string,
+    mutate: (attachmentDirectory: string) => Promise<FormulaCase>,
+  ): Promise<StoredFormulaDecisionResult | undefined> {
+    const release = await this.acquireAttachmentLock(item);
+    try {
+      const manifest = await this.readManifest(item);
+      const existing = manifest.results.find(({ id }) => id === resultID);
+      if (!existing) return undefined;
+      if (existing.kind !== "formula") {
+        throw new Error("Formula case mutations require a formula result");
+      }
+      const imageIdentity = this.getFormulaImageIdentity(manifest, existing);
+      if (imageIdentity !== expectedImageIdentity) {
+        throw new Error("Formula image changed during recognition or review");
+      }
+      const formulaCase = await mutate(this.getAttachmentDirectory(item));
+      return {
+        formulaCase,
+        result: this.withImagePath(
+          item,
+          this.projectFormulaResult(existing, formulaCase),
+        ),
+      };
+    } finally {
+      release();
+    }
+  }
+
   private getFormulaLatexState(
     item: Zotero.Item,
-    manifest: FigureResultManifest,
+    manifest: LoadedFigureResultManifest,
     resultID: string,
   ): FormulaLatexState | undefined {
     const result = manifest.results.find(({ id }) => id === resultID);
@@ -1200,12 +1512,38 @@ export class FigureResultStore {
     if (!imageCacheEntry) {
       throw new Error("Formula image identity is unavailable");
     }
+    const formulaCase = manifest.formulaCases.get(resultID);
     return {
+      ...(formulaCase === undefined
+        ? {}
+        : { caseRevision: formulaCase.revision }),
       imageIdentity:
         manifestCodec.getFigureResultImageCacheIdentity(imageCacheEntry),
       latex: result.latex ?? null,
       result: this.withImagePath(item, result),
     };
+  }
+
+  private getFormulaImageIdentity(
+    manifest: FigureResultManifest,
+    result: FigureResultRecord,
+  ): string {
+    const cacheEntry = manifest.imageCache[result.id];
+    return cacheEntry
+      ? manifestCodec.getFigureResultImageCacheIdentity(cacheEntry)
+      : `legacy-image-v1:${getFigureResultImageFingerprint(result)}`;
+  }
+
+  private projectFormulaResult(
+    result: FigureResultRecord,
+    formulaCase: FormulaCase | undefined,
+  ): FigureResultRecord {
+    const projected = withoutFormulaLatex(result);
+    const latex = getProjectedFormulaLatex(
+      formulaCase,
+      formulaCase?.imageIdentity,
+    );
+    return latex === undefined ? projected : { ...projected, latex };
   }
 
   private withImagePath(
@@ -1220,18 +1558,7 @@ export class FigureResultStore {
   }
 
   private getAttachmentDirectory(item: Zotero.Item): string {
-    if (!Number.isInteger(item.libraryID) || item.libraryID < 0) {
-      throw new Error("Figure result item has an invalid library ID");
-    }
-    if (!/^[A-Za-z0-9_-]+$/.test(item.key)) {
-      throw new Error("Figure result item has an invalid attachment key");
-    }
-    return PathUtils.join(
-      Zotero.DataDirectory.dir,
-      ...ROOT_DIRECTORY.split("/"),
-      String(item.libraryID),
-      item.key,
-    );
+    return getFigureResultAttachmentDirectory(item.libraryID, item.key);
   }
 
   private getImagesDirectory(item: Zotero.Item): string {
@@ -1252,7 +1579,7 @@ export class FigureResultStore {
     item: Zotero.Item,
     signal?: AbortSignal,
   ): Promise<() => void> {
-    return attachmentLocks.acquire(this.getAttachmentDirectory(item), signal);
+    return acquireFigureResultAttachmentLock(item.libraryID, item.key, signal);
   }
 }
 
@@ -1308,6 +1635,17 @@ function clearFormulaLatex(result: FigureResultRecord): FigureResultRecord {
   const updated = { ...result };
   delete updated.latex;
   return updated;
+}
+
+function withoutFormulaLatex(result: FigureResultRecord): FigureResultRecord {
+  if (result.latex === undefined) return { ...result };
+  const updated = { ...result };
+  delete updated.latex;
+  return updated;
+}
+
+function getMigrationTimestamp(value: string): string {
+  return Number.isFinite(Date.parse(value)) ? value : new Date().toISOString();
 }
 
 function figureResultRecordsMatch(

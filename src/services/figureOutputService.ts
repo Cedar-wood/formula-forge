@@ -1,4 +1,5 @@
 import type { DuplicateMode } from "../domain/figureResults";
+import { isFormulaCaseHumanApproved } from "../domain/formulaCases";
 import type { AnnotationCandidate } from "../domain/layout";
 import {
   reconcileGeneratedAnnotations,
@@ -18,7 +19,11 @@ export class FigureOutputService {
     attachment: Zotero.Item,
     results: readonly StoredFigureResult[],
   ): Promise<Zotero.Item | undefined> {
-    if (results.length === 0) return undefined;
+    const approvedResults = await this.filterFormalOutputResults(
+      attachment,
+      results,
+    );
+    if (approvedResults.length === 0) return undefined;
     let note: Zotero.Item | undefined;
     let noteSaved = false;
     try {
@@ -27,11 +32,11 @@ export class FigureOutputService {
       if (attachment.parentID) note.parentID = attachment.parentID;
       await note.saveTx({ skipSelect: true });
       const html: string[] = [
-        '<div class="zotero-figure-note" data-citation-items="%5B%5D" data-schema-version="9">',
+        '<div class="formula-forge-note" data-citation-items="%5B%5D" data-schema-version="9">',
         `<h2>${escapeHTML(getString("note-title"))}</h2>`,
       ];
       const attachmentURI = String(Zotero.URI.getItemURI(attachment));
-      for (const result of results) {
+      for (const result of approvedResults) {
         const bytes = await IOUtils.read(result.imagePath);
         const image = await Zotero.Attachments.importEmbeddedImage({
           blob: new Blob([bytes], { type: "image/png" }),
@@ -71,7 +76,11 @@ export class FigureOutputService {
     mode: DuplicateMode,
   ): Promise<ReconcileResult> {
     const results = await this.resultStore.list(attachment);
-    const candidatesByPage = groupCandidatesByPage(results);
+    const approvedResults = await this.filterFormalOutputResults(
+      attachment,
+      results,
+    );
+    const candidatesByPage = groupCandidatesByPage(approvedResults);
     const summary: ReconcileResult = { created: 0, removed: 0, skipped: 0 };
     for (const [pageIndex, candidates] of candidatesByPage) {
       const reconciled = await reconcileGeneratedAnnotations(
@@ -85,6 +94,23 @@ export class FigureOutputService {
       summary.skipped += reconciled.skipped;
     }
     return summary;
+  }
+
+  private async filterFormalOutputResults(
+    attachment: Zotero.Item,
+    results: readonly StoredFigureResult[],
+  ): Promise<StoredFigureResult[]> {
+    const eligibility = await Promise.all(
+      results.map(async (result) => {
+        if (result.kind !== "formula") return true;
+        const formulaCase = await this.resultStore.readFormulaCase(
+          attachment,
+          result.id,
+        );
+        return formulaCase ? isFormulaCaseHumanApproved(formulaCase) : false;
+      }),
+    );
+    return results.filter((_, index) => eligibility[index]);
   }
 }
 

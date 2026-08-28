@@ -1,7 +1,7 @@
 const LATEX_EDITOR_URL =
-  "chrome://zoterofigure/content/latex-editor/index.html";
-const LATEX_EDITOR_WINDOW_NAME = "zoterofigure-latex-editor";
-const LATEX_EDITOR_LOG_PREFIX = "[Zotero Figure][LaTeX editor]";
+  "chrome://formulaforge/content/latex-editor/index.html";
+const LATEX_EDITOR_WINDOW_NAME = "formulaforge-latex-editor";
+const LATEX_EDITOR_LOG_PREFIX = "[Formula Forge][LaTeX editor]";
 
 export interface CodeMirrorLatexEditorOptions {
   cancelLabel: string;

@@ -1,5 +1,5 @@
 import { spawnSync } from "child_process";
-import { readdirSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
 import path from "path";
 
 const files = [
@@ -9,11 +9,18 @@ const files = [
   "addon/bootstrap.js",
   "addon/chrome/content/yolo-worker.js",
 ];
+const moduleJavaScriptFiles = new Set(["addon/chrome/content/yolo-worker.js"]);
 
 for (const file of files) {
-  const result = spawnSync(process.execPath, ["--check", file], {
-    encoding: "utf8",
-  });
+  const moduleJavaScript = moduleJavaScriptFiles.has(file);
+  const result = spawnSync(
+    process.execPath,
+    moduleJavaScript ? ["--input-type=module", "--check"] : ["--check", file],
+    {
+      encoding: "utf8",
+      ...(moduleJavaScript ? { input: readFileSync(file, "utf8") } : {}),
+    },
+  );
   if (result.status !== 0) {
     process.stderr.write(result.stderr);
     throw new Error(`Syntax check failed: ${file}`);

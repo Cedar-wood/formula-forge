@@ -12,6 +12,10 @@ export interface FigureResultAnalysisIdentity {
 
 export interface FigureResultRecord {
   comment: string;
+  /**
+   * Original detection text once `comment` is edited. When absent, `comment`
+   * itself is still the untouched detection text.
+   */
   detectedComment?: string;
   detectedRect?: Rect;
   id: string;

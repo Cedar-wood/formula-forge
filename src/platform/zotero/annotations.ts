@@ -7,7 +7,7 @@ import type { AnnotationCandidate, Rect } from "../../domain/layout";
 import { throwIfAborted } from "../../utils/cancellation";
 import type { PdfReader } from "./reader";
 
-export const GENERATED_ANNOTATION_AUTHOR = "zoterofigure";
+export const GENERATED_ANNOTATION_AUTHOR = "formulaforge";
 
 export interface ReconcileResult {
   created: number;

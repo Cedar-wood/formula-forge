@@ -9,6 +9,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "fs";
 import path from "path";
 import { pathToFileURL } from "url";
@@ -46,12 +47,19 @@ const GENERATED_TRANSFORMERS_PATH = path.resolve(
 process.env.NODE_ENV =
   process.argv[2] === "production" ? "production" : "development";
 
-const { name, author, description, homepage, version, config } = details;
+const { author, description, version, config } = details;
 const isPreRelease = version.includes("-");
-const updateURL = isPreRelease
-  ? config.updateURL.replace("update.json", "update-beta.json")
+const hasUpdateURL = isNonEmptyString(config.updateURL);
+const hasUpdateLink = isNonEmptyString(config.updateLink);
+if (!hasUpdateURL) {
+  throw new Error(
+    "Zotero 10 requires config.updateURL in the install manifest",
+  );
+}
+const hasUpdateChannel = hasUpdateLink;
+const resolvedUpdateURL = hasUpdateChannel
+  ? resolveUpdateURL(config.updateURL)
   : config.updateURL;
-const resolvedConfig = { ...config, updateURL };
 
 export const esbuildOptions = {
   bundle: true,
@@ -66,6 +74,7 @@ export const esbuildOptions = {
   entryPoints: {
     "gallery/gallery": "src/features/gallery/figureGalleryView.ts",
     "latex-editor/latex-editor": "src/features/latex-editor/latexEditorView.ts",
+    "review/formula-review": "src/features/review/formulaReviewView.ts",
     [`scripts/${config.addonRef}`]: "src/index.ts",
   },
   outdir: path.join(BUILD_DIR, "addon/chrome/content"),
@@ -95,11 +104,15 @@ export async function main() {
   await build(esbuildOptions);
 
   if (process.env.NODE_ENV === "production") {
-    prepareUpdateJson();
+    if (hasUpdateChannel) {
+      prepareUpdateJson();
+    } else {
+      removeDisabledUpdateManifests();
+    }
     Logger.debug("[Build] Packing XPI");
     await zip.compressDir(
       path.join(BUILD_DIR, "addon"),
-      path.join(BUILD_DIR, `${name}.xpi`),
+      path.join(BUILD_DIR, config.xpiFileName),
       { ignoreBase: true },
     );
   }
@@ -114,6 +127,8 @@ function validateSourceAssets() {
     "addon/chrome/content/gallery/index.html",
     "addon/chrome/content/latex-editor/index.html",
     "addon/chrome/content/latex-editor/latex-editor.css",
+    "addon/chrome/content/review/formula-review.css",
+    "addon/chrome/content/review/index.html",
     "addon/chrome/content/preferences.xhtml",
     "addon/chrome/content/mupdf-worker.js",
     "addon/chrome/content/yolo-worker.js",
@@ -121,9 +136,9 @@ function validateSourceAssets() {
     "addon/chrome/content/models/darknoah99/DocLayout-YOLO-DocStructBench-onnx/config.json",
     "addon/chrome/content/models/darknoah99/DocLayout-YOLO-DocStructBench-onnx/preprocessor_config.json",
     "addon/manifest.json",
-    "scripts/update-template.json",
     "src/features/gallery/figureGalleryView.ts",
     "src/features/latex-editor/latexEditorView.ts",
+    "src/features/review/formulaReviewView.ts",
     "node_modules/@codemirror/language/LICENSE",
     "node_modules/@codemirror/legacy-modes/LICENSE",
     "node_modules/@huggingface/transformers/LICENSE",
@@ -138,6 +153,13 @@ function validateSourceAssets() {
   const missing = requiredFiles.filter((file) => !existsSync(file));
   if (missing.length > 0) {
     throw new Error(`Missing required build assets:\n${missing.join("\n")}`);
+  }
+  if (
+    !isNonEmptyString(config.xpiFileName) ||
+    path.basename(config.xpiFileName) !== config.xpiFileName ||
+    !config.xpiFileName.endsWith(".xpi")
+  ) {
+    throw new Error("config.xpiFileName must be a plain .xpi file name");
   }
   const size = statSync(EMBEDDED_MODEL_PATH).size;
   const sha256 = createHash("sha256")
@@ -218,8 +240,7 @@ function replacePlaceholders(buildTime) {
     buildTimestamp: String(Date.now()),
     buildVersion: version,
     description,
-    homepage,
-    ...resolvedConfig,
+    ...config,
   };
 
   replaceInFileSync({
@@ -236,6 +257,49 @@ function replacePlaceholders(buildTime) {
     from: Object.keys(replacements).map((key) => new RegExp(`__${key}__`, "g")),
     to: Object.values(replacements),
   });
+  configureManifestAutoUpdate();
+  validateBuiltManifest();
+}
+
+function configureManifestAutoUpdate() {
+  if (!hasUpdateChannel) return;
+  const file = path.join(BUILD_DIR, "addon/manifest.json");
+  const manifest = JSON.parse(readFileSync(file, "utf8"));
+  manifest.applications.zotero.update_url = resolvedUpdateURL;
+  writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+}
+
+function validateBuiltManifest() {
+  const file = path.join(BUILD_DIR, "addon/manifest.json");
+  const raw = readFileSync(file, "utf8");
+  if (/__[A-Za-z][A-Za-z0-9]*__/.test(raw)) {
+    throw new Error(`${file} contains an unresolved build placeholder`);
+  }
+  const manifest = JSON.parse(raw);
+  const application = manifest.applications?.zotero;
+  const expected = {
+    id: config.addonID,
+    max: "10.0.*",
+    min: "10.0",
+    name: config.addonName,
+    updateURL: resolvedUpdateURL,
+    version,
+  };
+  const actual = {
+    id: application?.id,
+    max: application?.strict_max_version,
+    min: application?.strict_min_version,
+    name: manifest.name,
+    updateURL: application?.update_url,
+    version: manifest.version,
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    if (actual[key] !== value) {
+      throw new Error(
+        `${file} ${key} must be ${JSON.stringify(value)}, got ${JSON.stringify(actual[key])}`,
+      );
+    }
+  }
 }
 
 function prepareLocaleFiles() {
@@ -268,19 +332,19 @@ function prepareLocaleFiles() {
     }
 
     const localizedMessages = new Set();
-    replaceInFileSync({
-      files: [`${localePath}/*.ftl`],
-      processor: (content) =>
-        content
-          .split("\n")
-          .map((line) => {
-            const match = line.match(/^([a-zA-Z]\S*)([ ]*=[ ]*)(.*)$/);
-            if (!match) return line;
-            localizedMessages.add(match[1]);
-            return `${config.addonRef}-${line}`;
-          })
-          .join("\n"),
-    });
+    for (const file of fluentFiles) {
+      const builtFile = path.join(localePath, `${config.addonRef}-${file}`);
+      const localized = readFileSync(builtFile, "utf8")
+        .split("\n")
+        .map((line) => {
+          const match = line.match(/^([a-zA-Z]\S*)([ ]*=[ ]*)(.*)$/);
+          if (!match) return line;
+          localizedMessages.add(match[1]);
+          return `${config.addonRef}-${line}`;
+        })
+        .join("\n");
+      writeFileSync(builtFile, localized, "utf8");
+    }
 
     const missing = [...messagesInMarkup].filter(
       (message) => !localizedMessages.has(message),
@@ -295,18 +359,51 @@ function prepareLocaleFiles() {
 
 function prepareUpdateJson() {
   const outputFile = isPreRelease ? "update-beta.json" : "update.json";
-  copyFileSync("scripts/update-template.json", outputFile);
   const updateLink = isPreRelease
     ? config.updateLink.replace("/latest/download/", `/download/v${version}/`)
     : config.updateLink;
-
-  replaceInFileSync({
-    countMatches: true,
-    files: [outputFile],
-    from: [/__addonID__/g, /__buildVersion__/g, /__updateLink__/g],
-    to: [config.addonID, version, updateLink],
-  });
+  const updateManifest = {
+    addons: {
+      [config.addonID]: {
+        updates: [
+          {
+            applications: {
+              zotero: {
+                strict_max_version: "10.0.*",
+                strict_min_version: "10.0",
+              },
+            },
+            update_link: updateLink,
+            version,
+          },
+        ],
+      },
+    },
+  };
+  writeFileSync(
+    outputFile,
+    `${JSON.stringify(updateManifest, null, 2)}\n`,
+    "utf8",
+  );
   Logger.debug(`[Build] Prepared ${outputFile}`);
+}
+
+function removeDisabledUpdateManifests() {
+  for (const file of ["update.json", "update-beta.json"]) {
+    rmSync(file, { force: true });
+  }
+  Logger.debug(
+    "[Build] Published update channel is disabled; retaining the required inert manifest URL",
+  );
+}
+
+function resolveUpdateURL(updateURL) {
+  if (!isPreRelease || !updateURL.endsWith("update.json")) return updateURL;
+  return `${updateURL.slice(0, -"update.json".length)}update-beta.json`;
+}
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 function removeBuildNoise(directory) {

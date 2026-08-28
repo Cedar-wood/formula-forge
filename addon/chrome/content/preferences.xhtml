@@ -119,21 +119,39 @@
       min-height: 30px;
     }
 
-    #zotero-prefpane-__addonRef__ .api-key-field {
+    #zotero-prefpane-__addonRef__ .provider-form {
       min-width: 0;
     }
 
-    #zotero-prefpane-__addonRef__ .api-key-label {
-      color: var(--fill-primary, #222);
-      font-weight: 600;
-      margin-bottom: 6px;
+    #zotero-prefpane-__addonRef__ .provider-profile-toolbar {
+      align-items: center;
+      display: flex;
+      gap: 8px;
+      min-width: 0;
     }
 
-    #zotero-prefpane-__addonRef__ #siliconflow-api-key {
-      box-sizing: border-box;
-      max-width: 520px;
+    #zotero-prefpane-__addonRef__ .provider-profile-toolbar > select {
       min-height: 30px;
-      width: min(100%, 520px);
+      min-width: 220px;
+    }
+
+    #zotero-prefpane-__addonRef__ .provider-fields {
+      display: grid;
+      gap: 10px 12px;
+      grid-template-columns: minmax(150px, 190px) minmax(260px, 1fr);
+      margin-top: 12px;
+    }
+
+    #zotero-prefpane-__addonRef__ .provider-label {
+      align-self: center;
+      color: var(--fill-primary, #222);
+      font-weight: 600;
+    }
+
+    #zotero-prefpane-__addonRef__ .provider-input {
+      box-sizing: border-box;
+      min-height: 30px;
+      width: 100%;
     }
 
     #zotero-prefpane-__addonRef__ .api-key-control {
@@ -143,17 +161,17 @@
       min-width: 0;
     }
 
-    #zotero-prefpane-__addonRef__ #siliconflow-api-status {
+    #zotero-prefpane-__addonRef__ #formula-provider-status {
       font-size: 12px;
       line-height: 1.4;
       margin-top: 6px;
     }
 
-    #zotero-prefpane-__addonRef__ #siliconflow-api-status[data-state="valid"] {
+    #zotero-prefpane-__addonRef__ #formula-provider-status[data-state="valid"] {
       color: #2e7d32;
     }
 
-    #zotero-prefpane-__addonRef__ #siliconflow-api-status[data-state="invalid"] {
+    #zotero-prefpane-__addonRef__ #formula-provider-status[data-state="invalid"] {
       color: #c62828;
     }
 
@@ -193,6 +211,81 @@
 
     #zotero-prefpane-__addonRef__ #existing-formula-status[data-state="failed"] {
       color: #c62828;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-toolbar {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-summary,
+    #zotero-prefpane-__addonRef__ .storage-status {
+      color: var(--fill-secondary, #666);
+      line-height: 1.45;
+      margin-top: 8px;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-status[data-state="error"] {
+      color: #c62828;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-status[data-state="success"] {
+      color: #2e7d32;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-subheading {
+      font-size: 1em;
+      margin: 16px 0 6px;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-list {
+      border: 1px solid var(--material-border, rgba(0, 0, 0, 0.16));
+      border-radius: 6px;
+      display: grid;
+      gap: 0;
+      max-height: 260px;
+      overflow: auto;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-row {
+      align-items: center;
+      display: grid;
+      gap: 8px;
+      grid-template-columns: minmax(0, 1fr) auto;
+      padding: 7px 9px;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-row + .storage-row {
+      border-top: 1px solid var(--material-border, rgba(0, 0, 0, 0.1));
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-row-main {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-row-meta {
+      color: var(--fill-secondary, #666);
+      font-size: 11px;
+      margin-top: 2px;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-attachment-row {
+      padding-inline-start: 26px;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-candidate-label {
+      align-items: flex-start;
+      display: flex;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    #zotero-prefpane-__addonRef__ .storage-empty {
+      color: var(--fill-secondary, #666);
+      padding: 10px;
     }
 
     #zotero-prefpane-__addonRef__ .about-section {
@@ -243,6 +336,17 @@
         display: flex;
         flex-direction: column;
         gap: 4px;
+      }
+
+      #zotero-prefpane-__addonRef__ .provider-fields {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      #zotero-prefpane-__addonRef__ .provider-profile-toolbar {
+        align-items: stretch;
+        flex-direction: column;
       }
 
       #zotero-prefpane-__addonRef__ .help-icon {
@@ -337,33 +441,98 @@
       class="section-heading"
       data-l10n-id="preferences-section-formula-recognition"
     />
-    <vbox class="api-key-field">
-      <html:label
-        class="api-key-label"
-        for="siliconflow-api-key"
-        data-l10n-id="preferences-siliconflow-api-key"
-      />
-      <hbox class="api-key-control" align="center">
+    <vbox class="provider-form">
+      <hbox class="provider-profile-toolbar" align="center">
+        <html:select
+          id="formula-provider-profile"
+          data-l10n-id="preferences-formula-provider-profile"
+        />
+        <button
+          id="new-formula-provider-profile"
+          data-l10n-id="preferences-formula-provider-new"
+        />
+        <button
+          id="delete-formula-provider-profile"
+          data-l10n-id="preferences-formula-provider-delete"
+        />
+      </hbox>
+      <html:div class="provider-fields">
+        <html:label
+          class="provider-label"
+          for="formula-provider-name"
+          data-l10n-id="preferences-formula-provider-name"
+        />
         <html:input
-          id="siliconflow-api-key"
-          type="password"
+          id="formula-provider-name"
+          class="provider-input"
+          type="text"
+          autocomplete="off"
+        />
+        <html:label
+          class="provider-label"
+          for="formula-provider-adapter"
+          data-l10n-id="preferences-formula-provider-adapter"
+        />
+        <html:select id="formula-provider-adapter" class="provider-input">
+          <html:option
+            value="openai-compatible"
+            data-l10n-id="preferences-formula-provider-openai-compatible"
+          />
+          <html:option
+            value="anthropic"
+            data-l10n-id="preferences-formula-provider-anthropic"
+          />
+        </html:select>
+        <html:label
+          class="provider-label"
+          for="formula-provider-endpoint"
+          data-l10n-id="preferences-formula-provider-endpoint"
+        />
+        <html:input
+          id="formula-provider-endpoint"
+          class="provider-input"
+          type="url"
           autocomplete="off"
           spellcheck="false"
-          data-l10n-id="preferences-siliconflow-api-key-input"
+          data-l10n-id="preferences-formula-provider-endpoint-input"
         />
-        <button
-          id="verify-siliconflow-api-key"
-          data-l10n-id="preferences-siliconflow-api-key-verify"
+        <html:label
+          class="provider-label"
+          for="formula-provider-model"
+          data-l10n-id="preferences-formula-provider-model"
         />
+        <html:input
+          id="formula-provider-model"
+          class="provider-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          data-l10n-id="preferences-formula-provider-model-input"
+        />
+        <html:label
+          class="provider-label"
+          for="formula-provider-api-key"
+          data-l10n-id="preferences-formula-provider-api-key"
+        />
+        <html:input
+          id="formula-provider-api-key"
+          class="provider-input"
+          type="password"
+          autocomplete="new-password"
+          spellcheck="false"
+          data-l10n-id="preferences-formula-provider-api-key-input"
+        />
+      </html:div>
+      <hbox class="api-key-control button-row" align="center">
         <button
-          id="get-siliconflow-api-key"
-          data-l10n-id="preferences-siliconflow-api-key-get"
+          id="verify-formula-provider"
+          data-l10n-id="preferences-formula-provider-verify-save"
         />
         <hbox
           class="help-icon api-key-help-icon"
           role="img"
           align="center"
-          data-l10n-id="preferences-siliconflow-api-key-help"
+          data-l10n-id="preferences-formula-provider-security-help"
         >
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -383,7 +552,7 @@
           </svg>
         </hbox>
       </hbox>
-      <html:span id="siliconflow-api-status" data-state="idle" />
+      <html:span id="formula-provider-status" data-state="idle" />
     </vbox>
     <hbox
       id="auto-recognize-formula-row"
@@ -403,6 +572,73 @@
       />
     </hbox>
     <html:span id="existing-formula-status" data-state="idle" hidden="true" />
+  </groupbox>
+
+  <groupbox id="storage-preferences" class="preferences-section">
+    <html:h2
+      class="section-heading"
+      data-l10n-id="preferences-section-storage"
+    />
+    <html:span
+      class="interface-entry-description"
+      data-l10n-id="preferences-storage-description"
+    />
+    <html:div class="storage-toolbar">
+      <html:button
+        id="inspect-storage"
+        data-l10n-id="preferences-storage-inspect"
+      />
+      <html:button
+        id="cancel-storage-inspection"
+        data-l10n-id="preferences-storage-cancel"
+        hidden="true"
+      />
+      <html:button
+        id="reveal-storage"
+        data-l10n-id="preferences-storage-reveal"
+      />
+    </html:div>
+    <html:div id="storage-summary" class="storage-summary" />
+    <html:div
+      id="storage-status"
+      class="storage-status"
+      data-state="idle"
+      role="status"
+    />
+    <html:div id="storage-inventory" hidden="true">
+      <html:h3
+        class="storage-subheading"
+        data-l10n-id="preferences-storage-documents"
+      />
+      <html:div id="storage-documents" class="storage-list" />
+      <html:h3
+        class="storage-subheading"
+        data-l10n-id="preferences-storage-maintenance-candidates"
+      />
+      <html:div id="storage-candidates" class="storage-list" />
+      <html:div class="storage-toolbar" style="margin-top: 8px">
+        <html:button
+          id="quarantine-storage-candidates"
+          data-l10n-id="preferences-storage-quarantine-selected"
+        />
+      </html:div>
+      <html:h3
+        class="storage-subheading"
+        data-l10n-id="preferences-storage-diagnostics"
+      />
+      <html:div id="storage-diagnostics" class="storage-list" />
+      <html:h3
+        class="storage-subheading"
+        data-l10n-id="preferences-storage-recycle-bin"
+      />
+      <html:div id="storage-recycle-bin" class="storage-list" />
+      <html:div class="storage-toolbar" style="margin-top: 8px">
+        <html:button
+          id="empty-storage-recycle-bin"
+          data-l10n-id="preferences-storage-empty-recycle-bin"
+        />
+      </html:div>
+    </html:div>
   </groupbox>
 
   <groupbox id="other-preferences" class="preferences-section">
@@ -447,25 +683,7 @@
         class="about-link zotero-text-link"
         is="zotero-text-link"
         href="https://github.com/MuiseDestiny/zotero-figure"
-        data-l10n-id="preferences-about-star"
-      />
-      <label
-        class="about-link zotero-text-link"
-        is="zotero-text-link"
-        href="https://github.com/MuiseDestiny"
-        data-l10n-id="preferences-about-github"
-      />
-      <label
-        class="about-link zotero-text-link"
-        is="zotero-text-link"
-        href="https://space.bilibili.com/13557814"
-        data-l10n-id="preferences-about-bilibili"
-      />
-      <label
-        class="about-link pro-plugins-link zotero-text-link"
-        is="zotero-text-link"
-        href="https://x9l8rgumba.feishu.cn/docx/CbvCdvc27opfDwxvTddcfJvDnDf"
-        data-l10n-id="preferences-about-pro-plugins"
+        data-l10n-id="preferences-about-upstream"
       />
     </vbox>
     <html:span id="about-version" class="about-version" />

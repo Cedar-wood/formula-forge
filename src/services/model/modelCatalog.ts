@@ -11,6 +11,9 @@ export interface ModelVariant {
 }
 
 export const MODEL_NAME = manifest.modelName;
+export const MODEL_LICENSE = manifest.license;
+export const MODEL_SOURCE_REVISION = manifest.sourceRevision;
+export const MODEL_SOURCE_URL = manifest.sourceUrl;
 export const MODEL_MANAGED_DIRECTORY = manifest.managedDirectory;
 export const MODEL_VARIANTS = manifest.variants as ModelVariant[];
 export const RECOMMENDED_MODEL = getModelVariant(manifest.recommendedVariant);

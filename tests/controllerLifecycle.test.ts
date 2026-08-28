@@ -16,7 +16,7 @@ test("shares one analyzer across main windows and disposes it at shutdown", () =
   );
   assert.match(
     hooksSource,
-    /new FigureReaderController\(win, \{\s*formulaLatex,\s*layoutAnalyzer,\s*resultStore,/,
+    /new FigureReaderController\(win, \{\s*formulaLatex,\s*layoutAnalyzer,\s*openFormulaReview:[\s\S]*?\s*resultStore,/,
   );
   assert.match(hooksSource, /layoutAnalyzer\.dispose\(\)/);
   assert.match(
@@ -28,7 +28,7 @@ test("shares one analyzer across main windows and disposes it at shutdown", () =
   assert.match(hooksSource, /formulaLatex\.dispose\(\)/);
   assert.match(
     hooksSource,
-    /recognizeExistingFormulae: \(onProgress, signal\) =>\s*formulaLatex\.recognizeStoredFormulae\(onProgress, signal\)/,
+    /recognizeExistingFormulae: \(onProgress, signal, confirmRequests\) =>\s*formulaLatex\.recognizeStoredFormulae\(\s*onProgress,\s*signal,\s*confirmRequests,/,
   );
   assert.match(controllerSource, /if \(this\.ownsLayoutAnalyzer\)/);
   assert.match(
@@ -57,6 +57,12 @@ test("shares one analyzer across main windows and disposes it at shutdown", () =
     controllerSource,
     /if \(isCancellationError\(error\)\) throw error/,
   );
+  assert.doesNotMatch(controllerSource, /_readers|_iframeWindow/);
+  assert.match(
+    controllerSource,
+    /if \(!this\.readerToolbarRegistration\.active\)[\s\S]*return;/,
+  );
+  assert.match(controllerSource, /this\.attachReaderSafely\(reader, doc\)/);
 });
 
 test("defers browser-global-dependent services until after sandbox bootstrap", () => {

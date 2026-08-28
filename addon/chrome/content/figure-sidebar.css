@@ -1,14 +1,14 @@
-#zoterofigure-sidebar-panel {
+#formulaforge-sidebar-panel {
   display: block;
   min-width: 0;
 }
 
-.zoterofigure-sidebar-panel {
+.formulaforge-sidebar-panel {
   color: var(--fill-primary);
   min-width: 0;
 }
 
-.zoterofigure-sidebar-controls {
+.formulaforge-sidebar-controls {
   background: var(--material-sidepane, transparent);
   display: flow-root;
   isolation: isolate;
@@ -18,7 +18,7 @@
   z-index: 3;
 }
 
-.zoterofigure-sidebar-actions {
+.formulaforge-sidebar-actions {
   align-items: center;
   background: var(--material-mix-quarternary);
   border-radius: 8px;
@@ -34,8 +34,8 @@
   scrollbar-width: none;
 }
 
-.zoterofigure-sidebar-action,
-.zoterofigure-card-menu {
+.formulaforge-sidebar-action,
+.formulaforge-card-menu {
   align-items: center;
   appearance: none;
   background: transparent;
@@ -57,18 +57,18 @@
   width: 26px;
 }
 
-.zoterofigure-sidebar-action {
+.formulaforge-sidebar-action {
   background: transparent;
   border-radius: 6px;
   color: var(--fill-secondary);
 }
 
-.zoterofigure-analysis-action {
+.formulaforge-analysis-action {
   overflow: visible;
   position: relative;
 }
 
-.zoterofigure-analysis-plugin-icon {
+.formulaforge-analysis-plugin-icon {
   display: block;
   flex: 0 0 16px;
   height: 16px;
@@ -77,8 +77,8 @@
   width: 16px;
 }
 
-.zoterofigure-analysis-action .zoterofigure-analysis-magnifier {
-  animation: zoterofigure-inspect 2600ms ease-in-out infinite;
+.formulaforge-analysis-action .formulaforge-analysis-magnifier {
+  animation: formulaforge-inspect 2600ms ease-in-out infinite;
   color: var(--fill-secondary);
   flex: none;
   height: 12px;
@@ -91,7 +91,7 @@
   z-index: 1;
 }
 
-@keyframes zoterofigure-inspect {
+@keyframes formulaforge-inspect {
   0% {
     transform: translate(0, 0) rotate(-10deg);
   }
@@ -118,49 +118,49 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .zoterofigure-analysis-action .zoterofigure-analysis-magnifier {
+  .formulaforge-analysis-action .formulaforge-analysis-magnifier {
     animation: none;
     transform: translateX(2px);
   }
 
-  .zoterofigure-card-menu.is-loading .zoterofigure-icon-loading {
+  .formulaforge-card-menu.is-loading .formulaforge-icon-loading {
     animation: none;
   }
 }
 
-.zoterofigure-sidebar-action:hover:not(:disabled),
-.zoterofigure-card-menu:hover:not(:disabled) {
+.formulaforge-sidebar-action:hover:not(:disabled),
+.formulaforge-card-menu:hover:not(:disabled) {
   background: var(--fill-quinary);
   color: var(--fill-primary);
 }
 
-.zoterofigure-sidebar-action:disabled,
-.zoterofigure-card-menu:disabled {
+.formulaforge-sidebar-action:disabled,
+.formulaforge-card-menu:disabled {
   cursor: default;
   opacity: 0.38;
 }
 
-.zoterofigure-card-menu.is-loading,
-.zoterofigure-card-menu.is-success {
+.formulaforge-card-menu.is-loading,
+.formulaforge-card-menu.is-success {
   color: var(--fill-primary);
   opacity: 1;
 }
 
-.zoterofigure-card-menu.is-success {
+.formulaforge-card-menu.is-success {
   color: var(--accent-green, #2e7d32);
 }
 
-.zoterofigure-card-menu.is-loading .zoterofigure-icon-loading {
-  animation: zoterofigure-formula-loading 800ms linear infinite;
+.formulaforge-card-menu.is-loading .formulaforge-icon-loading {
+  animation: formulaforge-formula-loading 800ms linear infinite;
 }
 
-@keyframes zoterofigure-formula-loading {
+@keyframes formulaforge-formula-loading {
   to {
     transform: rotate(360deg);
   }
 }
 
-.zoterofigure-sidebar-filters {
+.formulaforge-sidebar-filters {
   display: flex;
   flex-direction: row;
   gap: 6px;
@@ -171,7 +171,7 @@
   position: relative;
 }
 
-.zoterofigure-sidebar-filter-slot {
+.formulaforge-sidebar-filter-slot {
   align-items: center;
   display: flex;
   flex: 0 1 max-content;
@@ -181,8 +181,8 @@
   width: max-content;
 }
 
-.zoterofigure-sidebar-filter {
-  --zoterofigure-filter-accent: var(--accent-teal, #0d9488);
+.formulaforge-sidebar-filter {
+  --formulaforge-filter-accent: var(--accent-teal, #0d9488);
 
   align-items: center;
   appearance: none;
@@ -203,15 +203,15 @@
   width: 100%;
 }
 
-.zoterofigure-sidebar-filter[data-filter="table"] {
-  --zoterofigure-filter-accent: var(--accent-blue, #3b82f6);
+.formulaforge-sidebar-filter[data-filter="table"] {
+  --formulaforge-filter-accent: var(--accent-blue, #3b82f6);
 }
 
-.zoterofigure-sidebar-filter[data-filter="formula"] {
-  --zoterofigure-filter-accent: var(--tag-purple, #8e44ad);
+.formulaforge-sidebar-filter[data-filter="formula"] {
+  --formulaforge-filter-accent: var(--tag-purple, #8e44ad);
 }
 
-.zoterofigure-sidebar-filter:hover {
+.formulaforge-sidebar-filter:hover {
   background: color-mix(
     in srgb,
     var(--material-mix-quarternary) 92%,
@@ -219,25 +219,25 @@
   );
 }
 
-.zoterofigure-sidebar-filter.selected {
+.formulaforge-sidebar-filter.selected {
   background: color-mix(
     in srgb,
-    var(--zoterofigure-filter-accent) 12%,
+    var(--formulaforge-filter-accent) 12%,
     var(--material-button, transparent)
   );
   border-color: color-mix(
     in srgb,
-    var(--zoterofigure-filter-accent) 60%,
+    var(--formulaforge-filter-accent) 60%,
     transparent
   );
 }
 
-.zoterofigure-sidebar-filter:focus-visible {
-  outline: 2px solid var(--zoterofigure-filter-accent);
+.formulaforge-sidebar-filter:focus-visible {
+  outline: 2px solid var(--formulaforge-filter-accent);
   outline-offset: 1px;
 }
 
-.zoterofigure-sidebar-filter-content {
+.formulaforge-sidebar-filter-content {
   align-items: center;
   display: flex;
   gap: 4px;
@@ -246,11 +246,11 @@
   width: 100%;
 }
 
-.zoterofigure-sidebar-filter-icon {
+.formulaforge-sidebar-filter-icon {
   background: transparent;
   border-radius: 4px;
   box-sizing: border-box;
-  color: var(--zoterofigure-filter-accent);
+  color: var(--formulaforge-filter-accent);
   display: grid;
   flex: 0 0 22px;
   height: 22px;
@@ -260,26 +260,26 @@
 }
 
 @media (forced-colors: active) {
-  .zoterofigure-sidebar-filter.selected {
+  .formulaforge-sidebar-filter.selected {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
 }
 
-.zoterofigure-sidebar-filter-icon .zoterofigure-svg-icon {
+.formulaforge-sidebar-filter-icon .formulaforge-svg-icon {
   flex-basis: 16px;
   height: 16px;
   width: 16px;
 }
 
-.zoterofigure-sidebar-filter-count {
-  color: var(--zoterofigure-filter-accent);
+.formulaforge-sidebar-filter-count {
+  color: var(--formulaforge-filter-accent);
   flex: 0 0 auto;
   font-variant-numeric: tabular-nums;
   font-weight: 650;
 }
 
-.zoterofigure-sidebar-filter-label {
+.formulaforge-sidebar-filter-label {
   color: var(--fill-primary);
   flex: 0 1 auto;
   min-width: 0;
@@ -288,8 +288,8 @@
   white-space: nowrap;
 }
 
-.zoterofigure-filter-results {
-  --zoterofigure-filter-accent: var(--accent-teal, #0d9488);
+.formulaforge-filter-results {
+  --formulaforge-filter-accent: var(--accent-teal, #0d9488);
 
   background: var(--material-background);
   border: 1px solid var(--fill-quinary);
@@ -310,15 +310,15 @@
   z-index: 4;
 }
 
-.zoterofigure-filter-results[data-filter="table"] {
-  --zoterofigure-filter-accent: var(--accent-blue, #3b82f6);
+.formulaforge-filter-results[data-filter="table"] {
+  --formulaforge-filter-accent: var(--accent-blue, #3b82f6);
 }
 
-.zoterofigure-filter-results[data-filter="formula"] {
-  --zoterofigure-filter-accent: var(--tag-purple, #8e44ad);
+.formulaforge-filter-results[data-filter="formula"] {
+  --formulaforge-filter-accent: var(--tag-purple, #8e44ad);
 }
 
-.zoterofigure-filter-result {
+.formulaforge-filter-result {
   align-items: baseline;
   appearance: none;
   background: transparent;
@@ -340,13 +340,13 @@
   width: 100%;
 }
 
-.zoterofigure-filter-result:hover,
-.zoterofigure-filter-result:focus-visible {
+.formulaforge-filter-result:hover,
+.formulaforge-filter-result:focus-visible {
   background: var(--material-mix-quarternary);
   outline: none;
 }
 
-.zoterofigure-filter-result-label {
+.formulaforge-filter-result-label {
   display: block;
   min-width: 0;
   overflow: hidden;
@@ -354,28 +354,28 @@
   white-space: nowrap;
 }
 
-.zoterofigure-filter-result-page {
+.formulaforge-filter-result-page {
   color: var(--fill-secondary);
   font-size: 10px;
   line-height: 1.2;
   white-space: nowrap;
 }
 
-.zoterofigure-sidebar-list {
+.formulaforge-sidebar-list {
   display: flex;
   flex-direction: column;
   gap: 7px;
   padding: 3px 7px 8px;
 }
 
-.zoterofigure-sidebar-empty {
+.formulaforge-sidebar-empty {
   color: var(--fill-secondary);
   font-size: 12px;
   padding: 24px 12px;
   text-align: center;
 }
 
-.zoterofigure-sidebar-empty-action {
+.formulaforge-sidebar-empty-action {
   align-self: center;
   appearance: none;
   background: var(--material-button, #ffffff);
@@ -394,27 +394,27 @@
   padding: 6px 14px;
 }
 
-.zoterofigure-sidebar-empty-action:hover:not(:disabled) {
+.formulaforge-sidebar-empty-action:hover:not(:disabled) {
   background: var(--fill-quinary);
 }
 
-.zoterofigure-sidebar-empty-action:focus-visible {
+.formulaforge-sidebar-empty-action:focus-visible {
   outline: 2px solid var(--accent-blue, #3b82f6);
   outline-offset: 2px;
 }
 
-.zoterofigure-sidebar-empty-action:disabled {
+.formulaforge-sidebar-empty-action:disabled {
   cursor: default;
   opacity: 0.38;
 }
 
-.zoterofigure-analysis-progress {
+.formulaforge-analysis-progress {
   box-sizing: border-box;
   color: var(--fill-primary);
   padding: 24px 18px 18px;
 }
 
-.zoterofigure-analysis-progress-heading {
+.formulaforge-analysis-progress-heading {
   align-items: center;
   display: flex;
   font-size: 12px;
@@ -423,20 +423,20 @@
   margin-bottom: 8px;
 }
 
-.zoterofigure-analysis-progress-percentage,
-.zoterofigure-analysis-progress-detail {
+.formulaforge-analysis-progress-percentage,
+.formulaforge-analysis-progress-detail {
   color: var(--fill-secondary);
   font-weight: 400;
 }
 
-.zoterofigure-analysis-progress-track {
+.formulaforge-analysis-progress-track {
   background: var(--fill-quinary);
   border-radius: 3px;
   height: 5px;
   overflow: hidden;
 }
 
-.zoterofigure-analysis-progress-fill {
+.formulaforge-analysis-progress-fill {
   background: var(--accent-blue, #3b82f6);
   border-radius: inherit;
   height: 100%;
@@ -444,18 +444,18 @@
   transition: width 160ms ease-out;
 }
 
-.zoterofigure-analysis-progress-detail {
+.formulaforge-analysis-progress-detail {
   font-size: 11px;
   line-height: 1.4;
   margin-top: 8px;
   overflow-wrap: anywhere;
 }
 
-.zoterofigure-analysis-progress.is-error .zoterofigure-analysis-progress-fill {
+.formulaforge-analysis-progress.is-error .formulaforge-analysis-progress-fill {
   background: var(--accent-red, #b3261e);
 }
 
-.zoterofigure-sidebar-card {
+.formulaforge-sidebar-card {
   background: var(--material-background);
   border-radius: 5px;
   box-shadow: 0 0 0 1px var(--fill-quinary);
@@ -463,16 +463,16 @@
   overflow: hidden;
 }
 
-.zoterofigure-sidebar-card:hover {
+.formulaforge-sidebar-card:hover {
   box-shadow: 0 0 0 1px var(--fill-tertiary);
 }
 
-.zoterofigure-sidebar-card:focus {
+.formulaforge-sidebar-card:focus {
   outline: 2px solid var(--accent-blue, #3b82f6);
   outline-offset: -2px;
 }
 
-.zoterofigure-sidebar-card.zoterofigure-pinned-card {
+.formulaforge-sidebar-card.formulaforge-pinned-card {
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
   box-sizing: border-box;
   contain: none;
@@ -484,26 +484,26 @@
   will-change: transform;
 }
 
-.zoterofigure-sidebar-card.zoterofigure-pinned-card:hover {
+.formulaforge-sidebar-card.formulaforge-pinned-card:hover {
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
 }
 
-.zoterofigure-pinned-card:focus {
+.formulaforge-pinned-card:focus {
   outline: none;
 }
 
-.zoterofigure-pinned-card > header,
-.zoterofigure-pinned-card .zoterofigure-card-image {
+.formulaforge-pinned-card > header,
+.formulaforge-pinned-card .formulaforge-card-image {
   cursor: grab;
 }
 
-.zoterofigure-pinned-card.is-dragging,
-.zoterofigure-pinned-card.is-dragging > header,
-.zoterofigure-pinned-card.is-dragging .zoterofigure-card-image {
+.formulaforge-pinned-card.is-dragging,
+.formulaforge-pinned-card.is-dragging > header,
+.formulaforge-pinned-card.is-dragging .formulaforge-card-image {
   cursor: grabbing;
 }
 
-.zoterofigure-sidebar-card > header {
+.formulaforge-sidebar-card > header {
   align-items: center;
   border-bottom: 1px solid var(--fill-quinary);
   cursor: pointer;
@@ -514,25 +514,78 @@
   padding: 3px 6px;
 }
 
-.zoterofigure-card-start,
-.zoterofigure-card-end {
+.formulaforge-card-start,
+.formulaforge-card-end {
   align-items: center;
   display: flex;
   min-width: 0;
 }
 
-.zoterofigure-card-start {
+.formulaforge-card-start {
   gap: 5px;
 }
 
-.zoterofigure-card-page {
+.formulaforge-card-page {
   color: var(--fill-secondary);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
 
-.zoterofigure-card-image {
+.formulaforge-formula-status {
+  --formulaforge-status-color: var(--fill-secondary);
+
+  appearance: none;
+  background: color-mix(
+    in srgb,
+    var(--formulaforge-status-color) 11%,
+    transparent
+  );
+  border: 1px solid
+    color-mix(in srgb, var(--formulaforge-status-color) 42%, transparent);
+  border-radius: 999px;
+  color: var(--formulaforge-status-color);
+  cursor: pointer;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 1.35;
+  max-width: 96px;
+  overflow: hidden;
+  padding: 1px 6px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.formulaforge-formula-status[data-status="approved"] {
+  --formulaforge-status-color: var(--accent-green, #2e7d32);
+}
+
+.formulaforge-formula-status[data-status="rejected"],
+.formulaforge-formula-status[data-status="stale"] {
+  --formulaforge-status-color: var(--accent-red, #b3261e);
+}
+
+.formulaforge-formula-status[data-status="needs-human"] {
+  --formulaforge-status-color: var(--accent-orange, #b25c00);
+}
+
+.formulaforge-formula-status[data-status="provisional"] {
+  --formulaforge-status-color: var(--tag-purple, #7d3c98);
+}
+
+.formulaforge-formula-status:hover:not(:disabled),
+.formulaforge-formula-status:focus-visible {
+  filter: brightness(1.08);
+  outline: 1px solid var(--formulaforge-status-color);
+  outline-offset: 1px;
+}
+
+.formulaforge-formula-status:disabled {
+  cursor: default;
+}
+
+.formulaforge-card-image {
   background: var(--material-background);
   box-sizing: border-box;
   cursor: pointer;
@@ -541,11 +594,11 @@
   padding: 0;
 }
 
-.zoterofigure-card-image.is-loaded {
+.formulaforge-card-image.is-loaded {
   min-height: 0;
 }
 
-.zoterofigure-card-image.is-latex {
+.formulaforge-card-image.is-latex {
   align-items: center;
   display: flex;
   justify-content: flex-start;
@@ -554,22 +607,22 @@
   padding: 12px 8px;
 }
 
-.zoterofigure-pinned-card .zoterofigure-card-image.is-latex {
-  font-size: var(--zoterofigure-pinned-latex-font-size, 1em);
+.formulaforge-pinned-card .formulaforge-card-image.is-latex {
+  font-size: var(--formulaforge-pinned-latex-font-size, 1em);
 }
 
-.zoterofigure-rendered-latex {
+.formulaforge-rendered-latex {
   box-sizing: border-box;
   flex: 0 0 auto;
   margin-inline: auto;
   min-width: max-content;
 }
 
-.zoterofigure-rendered-latex .katex-display {
+.formulaforge-rendered-latex .katex-display {
   margin: 0;
 }
 
-.zoterofigure-card-image img {
+.formulaforge-card-image img {
   border: 0 !important;
   box-sizing: border-box;
   display: block;
@@ -584,7 +637,7 @@
   width: 100% !important;
 }
 
-.zoterofigure-card-image > span {
+.formulaforge-card-image > span {
   color: var(--fill-secondary);
   display: block;
   font-size: 11px;
@@ -592,12 +645,16 @@
   text-align: center;
 }
 
-.zoterofigure-card-comment {
+.formulaforge-card-comment {
   align-items: center;
+  appearance: none;
   background: transparent;
   border-top: 1px solid var(--fill-quinary);
+  border-inline: 0;
+  border-bottom: 0;
   box-sizing: border-box;
   color: var(--fill-primary);
+  cursor: pointer;
   display: flex;
   font: inherit;
   font-size: 12px;
@@ -610,11 +667,17 @@
   width: 100%;
 }
 
-.zoterofigure-card-comment.is-empty {
+.formulaforge-card-comment.is-empty {
   color: var(--fill-secondary);
 }
 
-.zoterofigure-card-comment-text {
+.formulaforge-card-comment.expanded {
+  align-items: flex-start;
+  max-height: none;
+  white-space: normal;
+}
+
+.formulaforge-card-comment-text {
   display: block;
   flex: 1 1 auto;
   min-width: 0;
@@ -624,7 +687,14 @@
   white-space: nowrap;
 }
 
-.zoterofigure-card-latex-error {
+.formulaforge-card-comment.expanded .formulaforge-card-comment-text {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.formulaforge-card-latex-error {
   border-top: 1px solid var(--fill-quinary);
   color: var(--accent-red, #b3261e);
   font-size: 11px;
@@ -633,14 +703,14 @@
   padding: 7px 8px;
 }
 
-.zoterofigure-sidebar-status {
+.formulaforge-sidebar-status {
   color: var(--accent-red, #b3261e);
   font-size: 11px;
   padding: 2px 10px 5px;
   text-align: center;
 }
 
-.zoterofigure-svg-icon {
+.formulaforge-svg-icon {
   display: block;
   flex: 0 0 16px;
   height: 16px;
@@ -651,7 +721,7 @@
   width: 16px;
 }
 
-.zoterofigure-native-note-icon {
+.formulaforge-native-note-icon {
   display: block;
   flex: 0 0 16px;
   height: 16px;
@@ -659,18 +729,18 @@
   width: 16px;
 }
 
-.zoterofigure-sidebar-tab .zoterofigure-svg-icon {
+.formulaforge-sidebar-tab .formulaforge-svg-icon {
   height: 18px;
   width: 18px;
 }
 
-.zoterofigure-sidebar-tab > img {
+.formulaforge-sidebar-tab > img {
   display: block;
   height: 18px;
   object-fit: contain;
   width: 18px;
 }
 
-.zoterofigure-sidebar-error {
+.formulaforge-sidebar-error {
   color: var(--accent-red, #b3261e);
 }

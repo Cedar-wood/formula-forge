@@ -1,4 +1,5 @@
 import type { Rect } from "../../domain/layout";
+import type { FormulaCaseStatus } from "../../domain/formulaCases";
 import {
   countFigureSidebarItems,
   filterAndSortFigureSidebarItems,
@@ -41,10 +42,10 @@ import {
 import { SidebarImageLoadCoordinator } from "./sidebarImageLoadCoordinator";
 import { SidebarResultEditorController } from "./sidebarResultEditorController";
 
-const PANEL_ID = "zoterofigure-sidebar-panel";
-const TAB_ID = "zoterofigure-sidebar-tab";
-const STYLE_ID = "zoterofigure-sidebar-style";
-const FILTER_POPOVER_ID = "zoterofigure-filter-results";
+const PANEL_ID = "formulaforge-sidebar-panel";
+const TAB_ID = "formulaforge-sidebar-tab";
+const STYLE_ID = "formulaforge-sidebar-style";
+const FILTER_POPOVER_ID = "formulaforge-filter-results";
 const FILTER_POPOVER_CLOSE_DELAY_MS = 140;
 const IMAGE_SINGLE_CLICK_DELAY_MS = 220;
 const PINNED_CARD_Z_INDEX_BASE = 2_000_000_000;
@@ -63,9 +64,12 @@ export interface FigureSidebarPanelOptions {
   getCachedTranslations(
     contextKey: string,
   ): Promise<ReadonlyMap<string, string>>;
+  getFormulaCaseStatuses?(
+    results: readonly StoredFigureResult[],
+  ): Promise<ReadonlyMap<string, FormulaCaseStatus>>;
   getResults(): Promise<readonly StoredFigureResult[]>;
   isAnalyzing(): boolean;
-  onAddAllToNote(): Promise<void>;
+  onAddAllToNote(results: readonly StoredFigureResult[]): Promise<void>;
   onAddToNote(result: StoredFigureResult): Promise<void>;
   onAnalyze(): void | Promise<void>;
   onCancelAnalysis(): void;
@@ -75,6 +79,7 @@ export interface FigureSidebarPanelOptions {
   ): Promise<ReadonlyMap<string, string>>;
   onClear(): Promise<void>;
   onCopyImage(result: StoredFigureResult): Promise<void>;
+  onConfirmLatexCopy?(result: StoredFigureResult): boolean | Promise<boolean>;
   onCopyLatex(result: StoredFigureResult): Promise<StoredFigureResult>;
   onCorrectRegion(
     result: StoredFigureResult,
@@ -90,6 +95,7 @@ export interface FigureSidebarPanelOptions {
     latex: string,
   ): Promise<StoredFigureResult | undefined>;
   onGoToPage(result: StoredFigureResult): Promise<void>;
+  onOpenFormulaReview?(result: StoredFigureResult): void;
   onPrepareCorrection(
     result: StoredFigureResult,
     signal: AbortSignal,
@@ -161,6 +167,7 @@ export class FigureSidebarPanel {
   private renderRevision = 0;
   private readonly imageLoads: SidebarImageLoadCoordinator;
   private readonly formulaLatexErrors = new Map<string, string>();
+  private formulaCaseStatuses = new Map<string, FormulaCaseStatus>();
   private readonly formulaLatexRecognitionRequests = new Map<
     string,
     Promise<StoredFigureResult>
@@ -176,6 +183,7 @@ export class FigureSidebarPanel {
   private scrollContainer?: HTMLElement;
   private tab?: HTMLButtonElement;
   private tablist?: HTMLElement;
+  private readonly expandedComments = new Set<string>();
   private translatedComments = new Map<string, string>();
   private translationEnabled = false;
   private translationError = false;
@@ -215,7 +223,7 @@ export class FigureSidebarPanel {
     event.stopImmediatePropagation();
     this.active = true;
     try {
-      this.setInternalSidebarView("zoterofigure");
+      this.setInternalSidebarView("formulaforge");
     } catch (error) {
       // Zotero may reject unknown private sidebar view names. The injected
       // wrapper can still be shown directly when that happens.
@@ -275,7 +283,7 @@ export class FigureSidebarPanel {
     this.closeFilterPopover();
     const controls = this.createControls(document, this.results ?? []);
     const current = panelContent.querySelector<HTMLElement>(
-      ".zoterofigure-sidebar-controls",
+      ".formulaforge-sidebar-controls",
     );
     if (current?.parentElement === panelContent) current.replaceWith(controls);
     else panelContent.prepend(controls);
@@ -321,6 +329,7 @@ export class FigureSidebarPanel {
       this.analysisProgressTimerID = undefined;
     }
     this.translationRequestID++;
+    this.expandedComments.clear();
     this.translatedComments.clear();
     if (this.active) {
       try {
@@ -358,6 +367,7 @@ export class FigureSidebarPanel {
     this.translationError = false;
     this.loadingResults = false;
     this.reloadAfterLoad = false;
+    this.expandedComments.clear();
     this.translatedComments.clear();
     this.resultCards.clear();
     this.closeMenu();
@@ -446,12 +456,12 @@ export class FigureSidebarPanel {
       createdPanel = true;
       this.panel = this.document.createElement("div");
       this.panel.id = PANEL_ID;
-      this.panel.className = "viewWrapper zoterofigure-panel-wrapper";
+      this.panel.className = "viewWrapper formulaforge-panel-wrapper";
       this.panel.setAttribute("role", "tabpanel");
       this.panel.setAttribute("data-tabstop", "1");
       this.panel.setAttribute("aria-labelledby", TAB_ID);
       this.panelContent = this.document.createElement("div");
-      this.panelContent.className = "zoterofigure-sidebar-panel";
+      this.panelContent.className = "formulaforge-sidebar-panel";
       this.panel.append(this.panelContent);
     }
     if (!content.contains(this.panel)) content.append(this.panel);
@@ -474,7 +484,7 @@ export class FigureSidebarPanel {
     this.resultCards.clear();
     this.imageLoads.reset();
     const loading = document.createElement("div");
-    loading.className = "zoterofigure-sidebar-list";
+    loading.className = "formulaforge-sidebar-list";
     loading.append(this.createLoading(document));
     panelContent.replaceChildren(this.createControls(document, []), loading);
     this.requestResults(panelContent);
@@ -496,8 +506,17 @@ export class FigureSidebarPanel {
   ): Promise<void> {
     try {
       const results = await this.options.getResults();
+      let formulaCaseStatuses: ReadonlyMap<string, FormulaCaseStatus> =
+        new Map();
+      try {
+        formulaCaseStatuses =
+          (await this.options.getFormulaCaseStatuses?.(results)) ?? new Map();
+      } catch (error) {
+        Zotero.logError(toError(error));
+      }
       if (this.disposed || revision !== this.renderRevision) return;
       this.results = results;
+      this.formulaCaseStatuses = new Map(formulaCaseStatuses);
       this.renderContent(panelContent, results);
       this.options.onResultsDisplayed(results);
     } catch (error) {
@@ -506,7 +525,7 @@ export class FigureSidebarPanel {
       if (!document) return;
       const message = document.createElement("div");
       message.className =
-        "zoterofigure-sidebar-empty zoterofigure-sidebar-error";
+        "formulaforge-sidebar-empty formulaforge-sidebar-error";
       message.textContent = `${getString("sidebar-load-error")}: ${toError(error).message}`;
       if (this.results !== undefined) {
         this.renderContent(panelContent, this.results);
@@ -549,7 +568,7 @@ export class FigureSidebarPanel {
       (result) => result,
     );
     const list = document.createElement("div");
-    list.className = "zoterofigure-sidebar-list";
+    list.className = "formulaforge-sidebar-list";
     if (!filtered.length) {
       if (
         shouldShowFigureSidebarEmptyState(
@@ -570,7 +589,7 @@ export class FigureSidebarPanel {
     }
     if (this.translationError) {
       const status = document.createElement("div");
-      status.className = "zoterofigure-sidebar-status";
+      status.className = "formulaforge-sidebar-status";
       status.textContent = getString("sidebar-translation-error");
       children.push(status);
     }
@@ -584,7 +603,7 @@ export class FigureSidebarPanel {
     results: readonly StoredFigureResult[],
   ): HTMLDivElement {
     const controls = document.createElement("div");
-    controls.className = "zoterofigure-sidebar-controls";
+    controls.className = "formulaforge-sidebar-controls";
     controls.append(this.createActions(document, results));
     if (results.length > 0) {
       controls.append(this.createFilters(document, results));
@@ -594,7 +613,7 @@ export class FigureSidebarPanel {
 
   private createLoading(document: Document): HTMLElement {
     const loading = document.createElement("div");
-    loading.className = "zoterofigure-sidebar-empty";
+    loading.className = "formulaforge-sidebar-empty";
     loading.textContent = getString("sidebar-loading");
     return loading;
   }
@@ -607,7 +626,7 @@ export class FigureSidebarPanel {
       const button = document.createElement("button");
       button.type = "button";
       button.className =
-        "zoterofigure-sidebar-empty zoterofigure-sidebar-empty-action";
+        "formulaforge-sidebar-empty formulaforge-sidebar-empty-action";
       button.textContent = getString("sidebar-start-analysis");
       button.disabled = this.options.isAnalyzing();
       button.addEventListener("click", () => {
@@ -619,7 +638,7 @@ export class FigureSidebarPanel {
       return button;
     }
     const empty = document.createElement("div");
-    empty.className = "zoterofigure-sidebar-empty";
+    empty.className = "formulaforge-sidebar-empty";
     empty.textContent = getString("sidebar-empty");
     return empty;
   }
@@ -629,7 +648,7 @@ export class FigureSidebarPanel {
     value: SidebarAnalysisProgress,
   ): HTMLDivElement {
     const container = document.createElement("div");
-    container.className = `zoterofigure-analysis-progress is-${value.state}`;
+    container.className = `formulaforge-analysis-progress is-${value.state}`;
     container.setAttribute("role", "progressbar");
     container.setAttribute("aria-valuemin", "0");
     container.setAttribute("aria-valuemax", "100");
@@ -640,23 +659,23 @@ export class FigureSidebarPanel {
     );
 
     const heading = document.createElement("div");
-    heading.className = "zoterofigure-analysis-progress-heading";
+    heading.className = "formulaforge-analysis-progress-heading";
     const title = document.createElement("span");
     title.textContent = getString("sidebar-analysis-progress-title");
     const percentage = document.createElement("span");
-    percentage.className = "zoterofigure-analysis-progress-percentage";
+    percentage.className = "formulaforge-analysis-progress-percentage";
     percentage.textContent = `${Math.round(value.progress)}%`;
     heading.append(title, percentage);
 
     const track = document.createElement("div");
-    track.className = "zoterofigure-analysis-progress-track";
+    track.className = "formulaforge-analysis-progress-track";
     const fill = document.createElement("div");
-    fill.className = "zoterofigure-analysis-progress-fill";
+    fill.className = "formulaforge-analysis-progress-fill";
     fill.style.width = `${value.progress}%`;
     track.append(fill);
 
     const detail = document.createElement("div");
-    detail.className = "zoterofigure-analysis-progress-detail";
+    detail.className = "formulaforge-analysis-progress-detail";
     detail.textContent = value.text;
     container.append(heading, track, detail);
     return container;
@@ -667,27 +686,27 @@ export class FigureSidebarPanel {
     const panelContent = this.panelContent;
     if (!document || !panelContent) return;
     const current = panelContent.querySelector<HTMLElement>(
-      ".zoterofigure-analysis-progress",
+      ".formulaforge-analysis-progress",
     );
     if (this.analysisProgress) {
       if (current) {
-        current.className = `zoterofigure-analysis-progress is-${this.analysisProgress.state}`;
+        current.className = `formulaforge-analysis-progress is-${this.analysisProgress.state}`;
         current.setAttribute(
           "aria-valuenow",
           String(Math.round(this.analysisProgress.progress)),
         );
         const percentage = current.querySelector<HTMLElement>(
-          ".zoterofigure-analysis-progress-percentage",
+          ".formulaforge-analysis-progress-percentage",
         );
         if (percentage) {
           percentage.textContent = `${Math.round(this.analysisProgress.progress)}%`;
         }
         const fill = current.querySelector<HTMLElement>(
-          ".zoterofigure-analysis-progress-fill",
+          ".formulaforge-analysis-progress-fill",
         );
         if (fill) fill.style.width = `${this.analysisProgress.progress}%`;
         const detail = current.querySelector<HTMLElement>(
-          ".zoterofigure-analysis-progress-detail",
+          ".formulaforge-analysis-progress-detail",
         );
         if (detail) detail.textContent = this.analysisProgress.text;
       } else {
@@ -696,7 +715,7 @@ export class FigureSidebarPanel {
           this.analysisProgress,
         );
         const controls = panelContent.querySelector<HTMLElement>(
-          ".zoterofigure-sidebar-controls",
+          ".formulaforge-sidebar-controls",
         );
         if (controls) controls.after(next);
         else panelContent.prepend(next);
@@ -707,13 +726,13 @@ export class FigureSidebarPanel {
 
     if (this.results !== undefined) {
       const list = panelContent.querySelector<HTMLElement>(
-        ".zoterofigure-sidebar-list",
+        ".formulaforge-sidebar-list",
       );
       const empty = list?.querySelector<HTMLElement>(
-        ".zoterofigure-sidebar-empty",
+        ".formulaforge-sidebar-empty",
       );
       const hasVisibleCards = Boolean(
-        list?.querySelector(".zoterofigure-sidebar-card"),
+        list?.querySelector(".formulaforge-sidebar-card"),
       );
       if (
         shouldShowFigureSidebarEmptyState(
@@ -735,7 +754,7 @@ export class FigureSidebarPanel {
     results: readonly StoredFigureResult[],
   ): HTMLElement {
     const actions = document.createElement("div");
-    actions.className = "zoterofigure-sidebar-actions";
+    actions.className = "formulaforge-sidebar-actions";
     const analyzing = this.options.isAnalyzing();
     const translationAvailable =
       this.pdfTranslateAvailable ??
@@ -767,7 +786,7 @@ export class FigureSidebarPanel {
         document,
         "sidebar-add-all-to-note",
         "note",
-        () => this.options.onAddAllToNote(),
+        () => this.addAllToNote(results),
         results.length === 0 || analyzing,
       ),
       this.createActionButton(document, "sidebar-refresh", "refresh", () =>
@@ -826,11 +845,11 @@ export class FigureSidebarPanel {
       "plugin",
       analyzing ? this.options.onCancelAnalysis : this.options.onAnalyze,
     );
-    button.classList.add("zoterofigure-analysis-action");
+    button.classList.add("formulaforge-analysis-action");
     if (analyzing) {
       button.setAttribute("aria-busy", "true");
       const magnifier = createFigureSidebarIcon(document, "search");
-      magnifier.classList.add("zoterofigure-analysis-magnifier");
+      magnifier.classList.add("formulaforge-analysis-magnifier");
       button.append(magnifier);
     }
     return button;
@@ -851,7 +870,7 @@ export class FigureSidebarPanel {
   ): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "zoterofigure-sidebar-action";
+    button.className = "formulaforge-sidebar-action";
     button.title = getString(labelKey);
     button.setAttribute("aria-label", getString(labelKey));
     button.disabled = disabled;
@@ -859,7 +878,7 @@ export class FigureSidebarPanel {
       iconKind === "note"
         ? createNativeNoteIcon(document)
         : iconKind === "plugin"
-          ? createPluginIcon(document, "zoterofigure-analysis-plugin-icon")
+          ? createPluginIcon(document, "formulaforge-analysis-plugin-icon")
           : createFigureSidebarIcon(document, iconKind),
     );
     button.addEventListener("click", () => {
@@ -875,7 +894,7 @@ export class FigureSidebarPanel {
     results: readonly StoredFigureResult[],
   ): HTMLElement {
     const filters = document.createElement("div");
-    filters.className = "zoterofigure-sidebar-filters";
+    filters.className = "formulaforge-sidebar-filters";
     const counts = countFigureSidebarItems(results, (result) => result);
     for (const filter of ["figure", "table", "formula"] as const) {
       if (counts[filter] === 0) continue;
@@ -885,10 +904,10 @@ export class FigureSidebarPanel {
         (result) => result,
       );
       const slot = document.createElement("div");
-      slot.className = "zoterofigure-sidebar-filter-slot";
+      slot.className = "formulaforge-sidebar-filter-slot";
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "zoterofigure-sidebar-filter";
+      button.className = "formulaforge-sidebar-filter";
       button.dataset.filter = filter;
       const selected = this.filters.has(filter);
       button.classList.toggle("selected", selected);
@@ -899,15 +918,15 @@ export class FigureSidebarPanel {
       button.setAttribute("aria-label", `${counts[filter]} ${filterLabel}`);
 
       const content = document.createElement("div");
-      content.className = "zoterofigure-sidebar-filter-content";
+      content.className = "formulaforge-sidebar-filter-content";
       const icon = document.createElement("div");
-      icon.className = "zoterofigure-sidebar-filter-icon";
+      icon.className = "formulaforge-sidebar-filter-icon";
       icon.append(createFigureSidebarIcon(document, filter));
       const count = document.createElement("span");
-      count.className = "zoterofigure-sidebar-filter-count";
+      count.className = "formulaforge-sidebar-filter-count";
       count.textContent = String(counts[filter]);
       const label = document.createElement("span");
-      label.className = "zoterofigure-sidebar-filter-label";
+      label.className = "formulaforge-sidebar-filter-label";
       label.textContent = filterLabel;
       content.append(icon, count, label);
       button.append(content);
@@ -919,7 +938,7 @@ export class FigureSidebarPanel {
         if (restoreKeyboardFocus) {
           this.panelContent
             ?.querySelector<HTMLButtonElement>(
-              `.zoterofigure-sidebar-filter[data-filter="${filter}"]`,
+              `.formulaforge-sidebar-filter[data-filter="${filter}"]`,
             )
             ?.focus();
         }
@@ -981,7 +1000,7 @@ export class FigureSidebarPanel {
     this.closeFilterPopover();
     const popover = document.createElement("div");
     popover.id = FILTER_POPOVER_ID;
-    popover.className = "zoterofigure-filter-results";
+    popover.className = "formulaforge-filter-results";
     popover.dataset.filter = filter;
     popover.setAttribute(
       "aria-label",
@@ -992,7 +1011,7 @@ export class FigureSidebarPanel {
     for (const result of results) {
       const item = document.createElement("button");
       item.type = "button";
-      item.className = "zoterofigure-filter-result";
+      item.className = "formulaforge-filter-result";
       item.dataset.resultId = result.id;
       item.setAttribute("role", "menuitem");
       item.tabIndex = -1;
@@ -1006,10 +1025,10 @@ export class FigureSidebarPanel {
       item.setAttribute("aria-label", `${label}, ${pageLabel}`);
       item.title = `${label} - ${pageLabel}`;
       const text = document.createElement("span");
-      text.className = "zoterofigure-filter-result-label";
+      text.className = "formulaforge-filter-result-label";
       text.textContent = label;
       const page = document.createElement("span");
-      page.className = "zoterofigure-filter-result-page";
+      page.className = "formulaforge-filter-result-page";
       page.textContent = pageLabel;
       item.append(text, page);
       item.addEventListener("click", (event) => {
@@ -1159,7 +1178,7 @@ export class FigureSidebarPanel {
       const cardBounds = card.getBoundingClientRect();
       const controlsHeight =
         this.panelContent
-          ?.querySelector<HTMLElement>(".zoterofigure-sidebar-controls")
+          ?.querySelector<HTMLElement>(".formulaforge-sidebar-controls")
           ?.getBoundingClientRect().height ?? 0;
       const top =
         viewport.scrollTop +
@@ -1269,7 +1288,7 @@ export class FigureSidebarPanel {
     const document = this.document;
     if (!document) throw new Error("Figure sidebar document is unavailable");
     const card = document.createElement("article");
-    card.className = "zoterofigure-sidebar-card";
+    card.className = "formulaforge-sidebar-card";
     card.dataset.resultId = result.id;
     card.tabIndex = -1;
     card.setAttribute("aria-label", this.getCardNavigationLabel(result));
@@ -1277,7 +1296,7 @@ export class FigureSidebarPanel {
     const header = document.createElement("header");
     const start = this.createCardStart(document, result);
     const end = document.createElement("div");
-    end.className = "zoterofigure-card-end";
+    end.className = "formulaforge-card-end";
     end.append(this.createMenuButton(document, result));
     header.append(start, end);
     header.addEventListener("click", () => this.goToPage(result));
@@ -1314,7 +1333,7 @@ export class FigureSidebarPanel {
     result: StoredFigureResult,
   ): HTMLDivElement {
     const media = document.createElement("div");
-    media.className = "zoterofigure-card-image";
+    media.className = "formulaforge-card-image";
     if (result.kind === "formula" && result.latex) {
       media.classList.add("is-latex", "is-loaded");
       media.append(this.createRenderedLatex(document, result.latex));
@@ -1331,7 +1350,7 @@ export class FigureSidebarPanel {
 
   private createRenderedLatex(document: Document, latex: string): HTMLElement {
     const formula = document.createElement("div");
-    formula.className = "zoterofigure-rendered-latex";
+    formula.className = "formulaforge-rendered-latex";
     formula.setAttribute("aria-label", latex);
     renderLatex(formula, latex);
     return formula;
@@ -1342,14 +1361,35 @@ export class FigureSidebarPanel {
     result: StoredFigureResult,
   ): HTMLElement {
     const start = document.createElement("div");
-    start.className = "zoterofigure-card-start";
+    start.className = "formulaforge-card-start";
     start.append(createFigureSidebarIcon(document, result.kind));
     const page = document.createElement("span");
-    page.className = "zoterofigure-card-page";
+    page.className = "formulaforge-card-page";
     page.textContent = getString("sidebar-page", {
       args: { page: result.pageLabel },
     });
     start.append(page);
+    const formulaStatus = this.formulaCaseStatuses.get(result.id);
+    if (
+      result.kind === "formula" &&
+      formulaStatus &&
+      formulaStatus !== "unrecognized"
+    ) {
+      const badge = document.createElement("button");
+      badge.type = "button";
+      badge.className = "formulaforge-formula-status";
+      badge.dataset.status = formulaStatus;
+      badge.textContent = getString(`review-status-${formulaStatus}`);
+      badge.title = getString("sidebar-open-formula-review");
+      badge.setAttribute("aria-label", `${badge.textContent}: ${badge.title}`);
+      badge.disabled = !this.options.onOpenFormulaReview;
+      badge.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.options.onOpenFormulaReview?.(result);
+      });
+      start.append(badge);
+    }
     return start;
   }
 
@@ -1433,7 +1473,7 @@ export class FigureSidebarPanel {
       const element = sourceCard.cloneNode(true) as HTMLElement;
       orphanedElement = element;
       const imageContainer = element.querySelector<HTMLElement>(
-        ".zoterofigure-card-image",
+        ".formulaforge-card-image",
       );
       if (!imageContainer) return;
       const cropWidth = result.rect[2] - result.rect[0];
@@ -1458,7 +1498,7 @@ export class FigureSidebarPanel {
         "error",
         () => {
           const placeholder = document.createElement("span");
-          placeholder.className = "zoterofigure-card-image-placeholder";
+          placeholder.className = "formulaforge-card-image-placeholder";
           placeholder.textContent = getString("sidebar-image-unavailable");
           imageContainer.replaceChildren(placeholder);
         },
@@ -1521,17 +1561,17 @@ export class FigureSidebarPanel {
     });
 
     const menuHost = element.querySelector<HTMLElement>(
-      ".zoterofigure-card-end",
+      ".formulaforge-card-end",
     );
     menuHost?.replaceChildren(this.createMenuButton(document, result));
 
     const existingComment = element.querySelector<HTMLElement>(
-      ".zoterofigure-card-comment",
+      ".formulaforge-card-comment",
     );
     existingComment?.replaceWith(this.createComment(document, result));
 
     const image = element.querySelector<HTMLElement>(
-      ".zoterofigure-card-image",
+      ".formulaforge-card-image",
     );
     image?.addEventListener("click", (event) => {
       if (event.detail > 1) return;
@@ -1689,16 +1729,16 @@ export class FigureSidebarPanel {
   ): void {
     const element = entry.element;
     const imageContainer = element.querySelector<HTMLElement>(
-      ".zoterofigure-card-image",
+      ".formulaforge-card-image",
     );
     const start = element.querySelector<HTMLElement>(
-      ".zoterofigure-card-start",
+      ".formulaforge-card-start",
     );
     const menuHost = element.querySelector<HTMLElement>(
-      ".zoterofigure-card-end",
+      ".formulaforge-card-end",
     );
     const comment = element.querySelector<HTMLElement>(
-      ".zoterofigure-card-comment",
+      ".formulaforge-card-comment",
     );
     if (!imageContainer || !start || !menuHost || !comment) {
       throw new Error("Pinned card structure changed during refresh");
@@ -1730,19 +1770,71 @@ export class FigureSidebarPanel {
     const text = displayComment.trim();
     if (!text) {
       const empty = document.createElement("div");
-      empty.className = "zoterofigure-card-comment is-empty";
+      empty.className = "formulaforge-card-comment is-empty";
       empty.textContent = getString("sidebar-no-caption");
       return empty;
     }
 
-    const comment = document.createElement("div");
-    comment.className = "zoterofigure-card-comment";
-    comment.title = text;
+    const expanded = this.expandedComments.has(result.id);
+    const comment = document.createElement("button");
+    comment.type = "button";
+    comment.className = "formulaforge-card-comment";
+    this.applyCommentExpansion(comment, expanded);
     const textNode = document.createElement("span");
-    textNode.className = "zoterofigure-card-comment-text";
+    textNode.className = "formulaforge-card-comment-text";
     textNode.textContent = text;
     comment.append(textNode);
+    comment.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.setCommentExpansion(
+        result.id,
+        !comment.classList.contains("expanded"),
+      );
+    });
     return comment;
+  }
+
+  private setCommentExpansion(resultID: string, expanded: boolean): void {
+    if (expanded) this.expandedComments.add(resultID);
+    else this.expandedComments.delete(resultID);
+    const cards = [
+      this.resultCards.get(resultID),
+      this.pinnedCards.get(resultID)?.element,
+    ];
+    for (const card of cards) {
+      const comment = card?.querySelector<HTMLElement>(
+        ".formulaforge-card-comment:not(.is-empty)",
+      );
+      if (comment) this.applyCommentExpansion(comment, expanded);
+    }
+  }
+
+  private applyCommentExpansion(comment: HTMLElement, expanded: boolean): void {
+    comment.classList.toggle("expanded", expanded);
+    comment.setAttribute("aria-expanded", String(expanded));
+    comment.setAttribute(
+      "aria-label",
+      getString(
+        expanded ? "sidebar-collapse-caption" : "sidebar-expand-caption",
+      ),
+    );
+  }
+
+  private addAllToNote(results: readonly StoredFigureResult[]): Promise<void> {
+    return this.options.onAddAllToNote(
+      results.map((result) => this.createDisplayedResult(result)),
+    );
+  }
+
+  private addResultToNote(result: StoredFigureResult): Promise<void> {
+    return this.options.onAddToNote(this.createDisplayedResult(result));
+  }
+
+  private createDisplayedResult(
+    result: StoredFigureResult,
+  ): StoredFigureResult {
+    const comment = this.getDisplayComment(result);
+    return comment === result.comment ? result : { ...result, comment };
   }
 
   private createMenuButton(
@@ -1751,7 +1843,7 @@ export class FigureSidebarPanel {
   ): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "zoterofigure-card-menu";
+    button.className = "formulaforge-card-menu";
     button.title = getString("sidebar-menu");
     button.setAttribute("aria-label", getString("sidebar-menu"));
     this.setMenuButtonState(
@@ -1778,6 +1870,11 @@ export class FigureSidebarPanel {
       this.options.onCopyImage(result),
     );
     if (result.kind === "formula") {
+      if (this.options.onOpenFormulaReview) {
+        this.appendMenuItem(menu, "sidebar-open-formula-review", () =>
+          this.options.onOpenFormulaReview?.(result),
+        );
+      }
       this.appendMenuItem(menu, "sidebar-copy-latex", () =>
         this.copyFormulaLatex(anchor, result),
       );
@@ -1794,7 +1891,7 @@ export class FigureSidebarPanel {
       this.options.onSaveImage(result),
     );
     const sourceCard = anchor.closest<HTMLElement>(
-      ".zoterofigure-sidebar-card:not(.zoterofigure-pinned-card)",
+      ".formulaforge-sidebar-card:not(.formulaforge-pinned-card)",
     );
     if (sourceCard) {
       this.appendMenuItem(menu, "sidebar-pin-image", () => {
@@ -1815,7 +1912,7 @@ export class FigureSidebarPanel {
       this.options.ownerWindow.document.createXULElement("menuseparator"),
     );
     this.appendMenuItem(menu, "sidebar-add-to-note", () =>
-      this.options.onAddToNote(result),
+      this.addResultToNote(result),
     );
     this.appendMenuItem(menu, "sidebar-remove", () =>
       this.options.onRemove(result),
@@ -1868,21 +1965,21 @@ export class FigureSidebarPanel {
   private async openLatexEditor(result: StoredFigureResult): Promise<void> {
     const document = this.document;
     logLatexEditor(
-      `[Zotero Figure][LaTeX editor] menu command: id=${result.id}, document=${document ? "ready" : "missing"}, latexLength=${result.latex?.length ?? 0}`,
+      `[Formula Forge][LaTeX editor] menu command: id=${result.id}, document=${document ? "ready" : "missing"}, latexLength=${result.latex?.length ?? 0}`,
     );
     if (!document || !result.latex) return;
     this.formulaLatexErrors.delete(result.id);
     try {
       const updated = await this.resultEditors.editLatex(result);
       logLatexEditor(
-        `[Zotero Figure][LaTeX editor] panel result: id=${result.id}, updated=${Boolean(updated)}`,
+        `[Formula Forge][LaTeX editor] panel result: id=${result.id}, updated=${Boolean(updated)}`,
       );
       if (updated && !this.disposed && this.document === document) {
         this.applyUpdatedResult(updated);
       }
     } catch (error) {
       logLatexEditor(
-        `[Zotero Figure][LaTeX editor] panel caught error: id=${result.id}, message=${toError(error).message}`,
+        `[Formula Forge][LaTeX editor] panel caught error: id=${result.id}, message=${toError(error).message}`,
       );
       if (this.disposed || this.document !== document) return;
       this.formulaLatexErrors.set(
@@ -1911,24 +2008,24 @@ export class FigureSidebarPanel {
     for (const card of cards) {
       if (!card) continue;
       const document = card.ownerDocument;
-      card.querySelector(".zoterofigure-card-latex-error")?.remove();
+      card.querySelector(".formulaforge-card-latex-error")?.remove();
       card
-        .querySelector<HTMLElement>(".zoterofigure-card-end")
+        .querySelector<HTMLElement>(".formulaforge-card-end")
         ?.replaceChildren(this.createMenuButton(document, updated));
       card
-        .querySelector<HTMLElement>(".zoterofigure-card-comment")
+        .querySelector<HTMLElement>(".formulaforge-card-comment")
         ?.replaceWith(this.createComment(document, updated));
       if (previous?.latex !== updated.latex) {
         this.imageLoads.unregister(updated.id);
         const currentMedia = card.querySelector<HTMLElement>(
-          ".zoterofigure-card-image",
+          ".formulaforge-card-image",
         );
         const nextMedia = this.createCardMedia(document, updated);
         this.bindCardMediaInteractions(nextMedia, updated, card);
         currentMedia?.replaceWith(nextMedia);
       }
       const image = card.querySelector<HTMLImageElement>(
-        ".zoterofigure-card-image img",
+        ".formulaforge-card-image img",
       );
       if (image) image.alt = this.getDisplayComment(updated);
     }
@@ -1943,10 +2040,21 @@ export class FigureSidebarPanel {
   ): Promise<void> {
     this.closeMenu();
     this.formulaLatexErrors.delete(result.id);
-    this.setMenuButtonState(anchor, "loading");
     const document = anchor.ownerDocument;
     const sourceCard = this.getFormulaLatexRequestCard(anchor);
     try {
+      const confirmed = this.options.onConfirmLatexCopy
+        ? await this.options.onConfirmLatexCopy(
+            this.getCurrentResult(result.id) ?? result,
+          )
+        : this.formulaCaseStatuses.get(result.id) === "approved" ||
+          (typeof this.options.ownerWindow.confirm === "function"
+            ? this.options.ownerWindow.confirm(
+                getString("review-copy-unapproved-warning"),
+              )
+            : true);
+      if (!confirmed) return;
+      this.setMenuButtonState(anchor, "loading");
       const updated = await this.options.onCopyLatex(
         this.getCurrentResult(result.id) ?? result,
       );
@@ -2066,7 +2174,7 @@ export class FigureSidebarPanel {
       this.pinnedCards.get(resultID)?.element,
     ]) {
       const button = card?.querySelector<HTMLButtonElement>(
-        ".zoterofigure-card-menu",
+        ".formulaforge-card-menu",
       );
       if (button) this.setMenuButtonState(button, "menu");
     }
@@ -2076,7 +2184,7 @@ export class FigureSidebarPanel {
     anchor: HTMLButtonElement,
   ): HTMLElement | undefined {
     return typeof anchor.closest === "function"
-      ? (anchor.closest<HTMLElement>(".zoterofigure-sidebar-card") ?? undefined)
+      ? (anchor.closest<HTMLElement>(".formulaforge-sidebar-card") ?? undefined)
       : undefined;
   }
 
@@ -2091,16 +2199,16 @@ export class FigureSidebarPanel {
       sourceCard?.isConnected === false
         ? undefined
         : sourceCard?.querySelector<HTMLButtonElement>(
-            ".zoterofigure-card-menu",
+            ".formulaforge-card-menu",
           );
     const button =
       sourceButton ??
       this.resultCards
         .get(resultID)
-        ?.querySelector<HTMLButtonElement>(".zoterofigure-card-menu") ??
+        ?.querySelector<HTMLButtonElement>(".formulaforge-card-menu") ??
       this.pinnedCards
         .get(resultID)
-        ?.element.querySelector<HTMLButtonElement>(".zoterofigure-card-menu") ??
+        ?.element.querySelector<HTMLButtonElement>(".formulaforge-card-menu") ??
       anchor;
     this.setMenuButtonState(button, state, action);
   }
@@ -2112,10 +2220,10 @@ export class FigureSidebarPanel {
       this.pinnedCards.get(result.id)?.element,
     ]) {
       if (!card) continue;
-      card.querySelector(".zoterofigure-card-latex-error")?.remove();
+      card.querySelector(".formulaforge-card-latex-error")?.remove();
       if (!error) continue;
       const message = card.ownerDocument.createElement("div");
-      message.className = "zoterofigure-card-latex-error";
+      message.className = "formulaforge-card-latex-error";
       message.setAttribute("role", "status");
       message.textContent = error;
       card.append(message);
@@ -2210,7 +2318,7 @@ export class FigureSidebarPanel {
   private createTab(document: Document): HTMLButtonElement {
     const button = document.createElement("button");
     button.id = TAB_ID;
-    button.className = "toolbar-button zoterofigure-sidebar-tab";
+    button.className = "toolbar-button formulaforge-sidebar-tab";
     button.type = "button";
     button.tabIndex = -1;
     button.title = getString("sidebar-title");
@@ -2228,7 +2336,7 @@ export class FigureSidebarPanel {
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = Zotero.File.getContentsFromURL(
-      "chrome://zoterofigure/content/figure-sidebar.css",
+      "chrome://formulaforge/content/figure-sidebar.css",
     );
     (document.head ?? document.documentElement).append(style);
   }
@@ -2238,7 +2346,7 @@ export class FigureSidebarPanel {
       _state?: { sidebarView?: string };
       setSidebarView?: (view: string) => void;
     };
-    if (view === "zoterofigure") {
+    if (view === "formulaforge") {
       const current = internalReader._state?.sidebarView;
       if (isNativeSidebarView(current)) this.previousSidebarView = current;
     }

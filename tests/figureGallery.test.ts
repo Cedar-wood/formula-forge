@@ -3,8 +3,10 @@ import test from "node:test";
 import {
   dissolveFigureGalleryComparisonRow,
   findShortestFigureGalleryColumn,
+  getFigureGalleryFormulaDisplayStatus,
   getFigureGalleryColumnCount,
   getFigureGalleryImageAspectRatio,
+  groupFigureGalleryEntriesByDocument,
   insertFigureGalleryComparisonEntryAtRowEdge,
   insertFigureGalleryComparisonRow,
   moveFigureGalleryComparisonEntry,
@@ -18,6 +20,7 @@ import {
   type FigureGalleryEntry,
 } from "../src/domain/figureGallery";
 import type { FigureGalleryPlatform } from "../src/platform/zotero/figureGallery";
+import type { FormulaCase } from "../src/domain/formulaCases";
 import { FigureGalleryIndex } from "../src/services/results/figureGalleryIndex";
 import type { StoredFigureResult } from "../src/services/results/figureResultStore";
 
@@ -30,11 +33,78 @@ test("derives a stable preview ratio from the stored crop", () => {
   );
 });
 
+test("preserves exact formula states for gallery display and counting", () => {
+  assert.equal(
+    getFigureGalleryFormulaDisplayStatus({ formulaStatus: "rejected" }),
+    "rejected",
+  );
+  assert.equal(
+    getFigureGalleryFormulaDisplayStatus({ formulaStatus: "stale" }),
+    "stale",
+  );
+  assert.equal(
+    getFigureGalleryFormulaDisplayStatus({ latex: "x" }),
+    "provisional",
+  );
+  assert.equal(getFigureGalleryFormulaDisplayStatus({}), "unrecognized");
+});
+
 test("sizes and balances explicit waterfall columns", () => {
   assert.equal(getFigureGalleryColumnCount(1_000, 230, 14), 4);
   assert.equal(getFigureGalleryColumnCount(200, 230, 14), 1);
   assert.equal(getFigureGalleryColumnCount(0, 230, 14), 1);
   assert.equal(findShortestFigureGalleryColumn([120, 40, 40, 90]), 1);
+});
+
+test("groups the document tree by stable library, item, attachment, and page identities", () => {
+  const firstPdf = {
+    ...comparisonEntry("first", 1, 0),
+    attachmentKey: "PDF-A",
+    attachmentTitle: "Main.pdf",
+    documentItemKey: "DOC-A",
+    documentTitle: "Shared title",
+  };
+  const supplement = {
+    ...comparisonEntry("supplement", 1, 2),
+    attachmentKey: "PDF-B",
+    attachmentTitle: "Supplement.pdf",
+    documentItemKey: "DOC-A",
+    documentTitle: "Shared title",
+  };
+  const sameNameDifferentKey = {
+    ...comparisonEntry("other", 2, 0),
+    attachmentKey: "PDF-C",
+    documentItemKey: "DOC-B",
+    documentTitle: "Shared title",
+  };
+  const crossLibrary = {
+    ...sameNameDifferentKey,
+    id: "cross-library",
+    libraryID: 2,
+    resultID: "cross-library",
+  };
+
+  const tree = groupFigureGalleryEntriesByDocument([
+    firstPdf,
+    supplement,
+    sameNameDifferentKey,
+    crossLibrary,
+  ]);
+
+  assert.equal(tree.length, 3);
+  const merged = tree.find(({ id }) => id === "1:DOC-A");
+  assert.deepEqual(
+    merged?.attachments.map(({ attachmentKey }) => attachmentKey),
+    ["PDF-A", "PDF-B"],
+  );
+  assert.deepEqual(
+    merged?.attachments.flatMap(({ pages }) =>
+      pages.map(({ pageIndex }) => pageIndex),
+    ),
+    [0, 2],
+  );
+  assert.ok(tree.some(({ id }) => id === "1:DOC-B"));
+  assert.ok(tree.some(({ id }) => id === "2:DOC-B"));
 });
 
 test("builds aligned document rows and reconciles persisted results", () => {
@@ -937,9 +1007,14 @@ test("builds a library snapshot without exposing local image paths", async () =>
   const errors: Error[] = [];
   const documentItem = {
     getCollections: () => [7, 8],
+    getCreatorsJSON: () => [
+      { creatorType: "author", name: "Institute of Quantum Science" },
+      { creatorType: "author", firstName: "Alice", lastName: "Zhou" },
+    ],
     getDisplayTitle: () => "A paper",
     getField: () => "Issued 2024-03",
     id: 12,
+    key: "DOCUMENT",
   } as unknown as Zotero.Item;
   const attachment = {
     getDisplayTitle: () => "Attachment",
@@ -992,17 +1067,23 @@ test("builds a library snapshot without exposing local image paths", async () =>
   assert.equal(snapshot.entries.length, 1);
   assert.deepEqual(snapshot.entries[0], {
     attachmentID: 21,
+    attachmentKey: "ATTACHMENT",
+    attachmentTitle: "Attachment",
     collectionIDs: [7],
     collectionNames: ["Methods"],
     comment: "Figure 1. Results",
+    creatorNames: ["Institute of Quantum Science", "Alice Zhou"],
     documentItemID: 12,
+    documentItemKey: "DOCUMENT",
     documentTitle: "A paper",
     id: "4:ATTACHMENT:1-result",
+    imageBytes: 0,
     kind: "figure",
     libraryID: 4,
     pageIndex: 2,
     pageLabel: "iii",
     rect: [1, 2, 30, 40],
+    resultID: "1-result",
     tag: "Figure 1",
     year: "2024",
   });
@@ -1014,6 +1095,90 @@ test("builds a library snapshot without exposing local image paths", async () =>
   await index.openSource(snapshot.entries[0].id);
   assert.deepEqual(opened, [[21, 2, [1, 2, 30, 40]]]);
   assert.deepEqual(errors, []);
+});
+
+test("reloads an exact formula entry with authoritative review state", async () => {
+  const timestamp = "2026-08-27T00:00:00.000Z";
+  const formulaResult: StoredFigureResult = {
+    comment: "(D1)",
+    id: "formula-live",
+    imageFile: "images/formula-live.png",
+    imagePath: "/private/formula-live.png",
+    kind: "formula",
+    latex: "x^2",
+    pageIndex: 1,
+    pageLabel: "2",
+    rect: [1, 2, 30, 40],
+    tag: "Formula 1",
+  };
+  const formulaCase: FormulaCase = {
+    candidates: [
+      {
+        createdAt: timestamp,
+        id: "candidate-live",
+        imageIdentity: "image-live",
+        latex: "x^2",
+        normalizedHash: "hash-live",
+        source: "human-edit",
+      },
+    ],
+    createdAt: timestamp,
+    imageIdentity: "image-live",
+    resultId: formulaResult.id,
+    revision: 2,
+    reviews: [
+      {
+        candidateId: "candidate-live",
+        createdAt: timestamp,
+        decision: "accept",
+        id: "review-live",
+        kind: "human",
+      },
+    ],
+    runs: [],
+    schemaVersion: 1,
+    selectedCandidateId: "candidate-live",
+    status: "approved",
+    updatedAt: timestamp,
+  };
+  const documentItem = {
+    getCollections: () => [],
+    getDisplayTitle: () => "Live paper",
+    getField: () => "2026",
+    id: 40,
+    key: "DOCUMENT-LIVE",
+  } as unknown as Zotero.Item;
+  const attachment = {
+    getDisplayTitle: () => "Live.pdf",
+    id: 41,
+    isPDFAttachment: () => true,
+    key: "ATTACHMENT-LIVE",
+    libraryID: 4,
+    topLevelItem: documentItem,
+  } as unknown as Zotero.Item;
+  const index = new FigureGalleryIndex(
+    {
+      list: async () => [formulaResult],
+      listFormulaCases: async () => [{ formulaCase, result: formulaResult }],
+      listIndexedAttachmentKeys: async () => [attachment.key],
+    },
+    {
+      getAttachment: async () => attachment,
+      getCollectionName: () => undefined,
+      getDefaultLibraryID: () => 4,
+      listLibraries: () => [{ id: 4, name: "Library" }],
+      logError: () => undefined,
+      openPdf: async () => undefined,
+      readFile: async () => Uint8Array.from([1]),
+    },
+  );
+
+  const entry = await index.loadEntry(4, attachment.key, formulaResult.id);
+
+  assert.equal(entry?.formulaStatus, "approved");
+  assert.equal(entry?.formulaHumanApproved, true);
+  assert.equal(entry?.paperReference, "(D1)");
+  assert.equal(entry?.latex, "x^2");
 });
 
 test("rejects unavailable libraries and stale result IDs", async () => {
@@ -1036,6 +1201,42 @@ test("rejects unavailable libraries and stale result IDs", async () => {
   await assert.rejects(index.loadLibrary(2), /library 2 is unavailable/);
   await assert.rejects(index.readImage("missing"), /no longer indexed/);
   await assert.rejects(index.openSource("missing"), /no longer indexed/);
+});
+
+test("rediscovers attachment result directories on every library refresh", async () => {
+  const attachments: Zotero.Item[] = [galleryAttachment(1, "FIRST")];
+  const indexedKeys = ["FIRST"];
+  const index = new FigureGalleryIndex(
+    {
+      list: async (attachment) => [
+        storedGalleryResult(
+          attachment.key.toLowerCase(),
+          `/images/${attachment.key.toLowerCase()}.png`,
+        ),
+      ],
+      listIndexedAttachmentKeys: async () => [...indexedKeys],
+    },
+    galleryPlatform(attachments),
+  );
+
+  const first = await index.loadLibrary(1);
+  assert.deepEqual(
+    first.entries.map(({ id }) => id),
+    ["1:FIRST:first"],
+  );
+
+  attachments.push(galleryAttachment(1, "FOURTH"));
+  indexedKeys.push("FOURTH");
+  const refreshed = await index.loadLibrary(1);
+
+  assert.deepEqual(
+    refreshed.entries.map(({ id }) => id),
+    ["1:FIRST:first", "1:FOURTH:fourth"],
+  );
+  assert.equal(
+    (await index.readImage("1:FOURTH:fourth")).base64,
+    "L2ltYWdlcy9mb3VydGgucG5n",
+  );
 });
 
 test("atomically drops deleted results when a library is reloaded", async () => {
@@ -1191,17 +1392,22 @@ function comparisonEntry(
 ): FigureGalleryEntry {
   return {
     attachmentID: documentItemID * 100,
+    attachmentKey: `ATTACHMENT-${documentItemID}`,
+    attachmentTitle: `PDF ${documentItemID}`,
     collectionIDs: [],
     collectionNames: [],
     comment: id,
     documentItemID,
+    documentItemKey: `DOCUMENT-${documentItemID}`,
     documentTitle: `Document ${documentItemID}`,
     id,
+    imageBytes: 1024,
     kind: "figure",
     libraryID: 1,
     pageIndex,
     pageLabel: String(pageIndex + 1),
     rect: [0, 0, 100, 100],
+    resultID: id,
     tag: `Figure ${pageIndex + 1}`,
     year: "2026",
   };

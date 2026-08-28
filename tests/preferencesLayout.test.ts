@@ -11,10 +11,18 @@ const script = readFileSync(
   "src/features/preferences/preferenceScript.ts",
   "utf8",
 );
+const formulaScript = readFileSync(
+  "src/features/preferences/formulaProviderPreferencesController.ts",
+  "utf8",
+);
+const storageScript = readFileSync(
+  "src/features/preferences/storagePreferencesController.ts",
+  "utf8",
+);
 const hooks = readFileSync("src/hooks.ts", "utf8");
 const rootSelector = "#zotero-prefpane-__addonRef__";
 
-test("shows model maintenance, annotation sync, and verified formula API preferences", () => {
+test("shows model maintenance, annotation sync, and multi-provider formula preferences", () => {
   const styles = getInlineStyles();
   const helpIcon = getRule(`${rootSelector} .help-icon`);
   const helpIconSvg = getRule(`${rootSelector} .help-icon > svg`);
@@ -39,27 +47,27 @@ test("shows model maintenance, annotation sync, and verified formula API prefere
     /pathInput|#model-path|storagePath|metadata|duplicateMode/,
   );
   assert.match(markup, /id="sync-annotations"[\s\S]*native="true"/);
-  assert.match(markup, /id="siliconflow-api-key"[\s\S]*type="password"/);
-  assert.match(markup, /id="verify-siliconflow-api-key"/);
+  assert.match(markup, /id="formula-provider-api-key"[\s\S]*type="password"/);
+  assert.match(markup, /id="verify-formula-provider"/);
   assert.match(
     markup,
-    /id="verify-siliconflow-api-key"[\s\S]*id="get-siliconflow-api-key"/,
+    /id="formula-provider-profile"[\s\S]*id="new-formula-provider-profile"[\s\S]*id="delete-formula-provider-profile"/,
   );
+  assert.match(markup, /value="openai-compatible"[\s\S]*value="anthropic"/);
   assert.match(
     markup,
-    /id="get-siliconflow-api-key"[\s\S]*class="help-icon api-key-help-icon"[\s\S]*data-l10n-id="preferences-siliconflow-api-key-help"/,
+    /id="verify-formula-provider"[\s\S]*class="help-icon api-key-help-icon"[\s\S]*data-l10n-id="preferences-formula-provider-security-help"/,
   );
-  assert.doesNotMatch(markup, /<html:span[^>]*class="api-key-help"/);
-  assert.match(script, /Zotero\.launchURL\(SILICONFLOW_API_KEY_URL\)/);
-  assert.match(script, /https:\/\/cloud\.siliconflow\.cn\/i\/3Xa4I0X8/);
+  assert.doesNotMatch(markup, /siliconflow-api-key/);
   assert.match(markup, /id="auto-recognize-formula-row"[\s\S]*hidden="true"/);
   assert.match(markup, /id="recognize-existing-formulae"/);
   assert.match(markup, /id="existing-formula-status"[\s\S]*hidden="true"/);
-  assert.match(script, /validateSiliconFlowApiKey/);
-  assert.match(script, /recognizeExistingFormulae/);
-  assert.match(script, /preferences-existing-formulae-progress/);
-  assert.match(script, /setPref\("siliconFlowApiKeyValidated", false\)/);
-  assert.match(script, /toggleAttribute\("hidden", !valid\)/);
+  assert.match(formulaScript, /providers\.require\(profile\)/);
+  assert.match(formulaScript, /adapter\.validateProfile/);
+  assert.match(formulaScript, /recognizeExistingFormulae/);
+  assert.match(formulaScript, /preferences-existing-formulae-progress/);
+  assert.doesNotMatch(formulaScript, /setPref\("siliconFlowApiKey"/);
+  assert.match(formulaScript, /toggleAttribute\("hidden", !valid\)/);
   assert.match(markup, /data-l10n-id="preferences-sync-annotations-help"/);
   assert.match(markup, /class="help-icon"[\s\S]*role="img"/);
   assert.match(markup, /<circle cx="12" cy="12" r="10"/);
@@ -71,7 +79,7 @@ test("shows model maintenance, annotation sync, and verified formula API prefere
   assert.match(zhLocale, /\.tooltiptext\s*=/);
   assert.match(
     zhLocale,
-    /preferences-siliconflow-api-key-help\s*=\s*\n\s+\.tooltiptext\s*=/,
+    /preferences-formula-provider-security-help\s*=\s*\n\s+\.tooltiptext\s*=/,
   );
   assert.doesNotMatch(zhLocale, /\.title\s*=/);
   assert.doesNotMatch(script, /helpURL/);
@@ -97,7 +105,7 @@ test("shows model maintenance, annotation sync, and verified formula API prefere
   );
 });
 
-test("groups preferences under interface, model, formula recognition, and other headings", () => {
+test("groups preferences under interface, model, formula recognition, storage, and other headings", () => {
   assert.match(
     markup,
     /id="interface-preferences"[\s\S]*preferences-section-interface[\s\S]*preferences-interface-reader-description[\s\S]*preferences-interface-gallery-description[\s\S]*id="open-figure-gallery"[\s\S]*<\/groupbox>/,
@@ -108,20 +116,31 @@ test("groups preferences under interface, model, formula recognition, and other 
   );
   assert.match(
     markup,
-    /id="formula-recognition-preferences"[\s\S]*preferences-section-formula-recognition[\s\S]*id="siliconflow-api-key"[\s\S]*id="auto-recognize-formula-row"[\s\S]*<\/groupbox>/,
+    /id="formula-recognition-preferences"[\s\S]*preferences-section-formula-recognition[\s\S]*id="formula-provider-profile"[\s\S]*id="formula-provider-api-key"[\s\S]*id="auto-recognize-formula-row"[\s\S]*<\/groupbox>/,
   );
+  assert.match(
+    markup,
+    /id="storage-preferences"[\s\S]*preferences-section-storage[\s\S]*id="inspect-storage"[\s\S]*id="storage-inventory"[\s\S]*<\/groupbox>/,
+  );
+  assert.match(markup, /id="storage-diagnostics"/);
+  assert.match(storageScript, /renderDiagnostics\(inventory\.diagnostics\)/);
+  assert.match(storageScript, /preferences-storage-confirm-approved-target/);
+  assert.match(storageScript, /approvedFormulaCount > 0/);
+  assert.match(storageScript, /\.storage-dynamic-action/);
+  assert.match(storageScript, /\.storage-candidate-checkbox/);
   assert.match(
     markup,
     /id="other-preferences"[\s\S]*preferences-section-other[\s\S]*id="sync-annotations"[\s\S]*<\/groupbox>/,
   );
   assert.match(
     markup,
-    /id="interface-preferences"[\s\S]*id="model-preferences"[\s\S]*id="formula-recognition-preferences"[\s\S]*id="other-preferences"[\s\S]*class="about-section"/,
+    /id="interface-preferences"[\s\S]*id="model-preferences"[\s\S]*id="formula-recognition-preferences"[\s\S]*id="storage-preferences"[\s\S]*id="other-preferences"[\s\S]*class="about-section"/,
   );
-  assert.equal(countMatches(markup, /class="section-heading"/g), 4);
+  assert.equal(countMatches(markup, /class="section-heading"/g), 5);
   assert.match(zhLocale, /preferences-section-interface = 界面/);
   assert.match(zhLocale, /preferences-section-model = 模型/);
   assert.match(zhLocale, /preferences-section-formula-recognition = 公式识别/);
+  assert.match(zhLocale, /preferences-section-storage = 本地存储/);
   assert.match(zhLocale, /preferences-section-other = 其它/);
 });
 
@@ -138,33 +157,34 @@ test("opens the existing figure gallery from preferences", () => {
 
 test("invalidates and cancels stale formula API work", () => {
   assert.match(
-    script,
-    /apiKeyInput\.addEventListener\("input", \(\) => \{[\s\S]*apiValidationController\?\.abort\(\)[\s\S]*apiKeyVerifyButton\.removeAttribute\("disabled"\)/,
+    formulaScript,
+    /input\.addEventListener\("input", \(\) => this\.markDirty\(\)\)/,
   );
   assert.match(
-    script,
-    /validateSiliconFlowApiKey\(key, \{ signal: controller\.signal \}\)/,
+    formulaScript,
+    /adapter\.validateProfile\(\{[\s\S]*signal: controller\.signal/,
   );
-  assert.match(script, /existingFormulaController\?\.abort\(\)/);
+  assert.match(formulaScript, /validationController\?\.abort\(\)/);
+  assert.match(formulaScript, /existingFormulaController\?\.abort\(\)/);
 });
 
-test("shows the project links, Pro plugins promotion, and package version", () => {
+test("shows explicit upstream attribution and the package version", () => {
   assert.match(markup, /class="about-section"/);
   assert.match(
     markup,
     /href="https:\/\/github\.com\/MuiseDestiny\/zotero-figure"/,
   );
-  assert.match(markup, /href="https:\/\/github\.com\/MuiseDestiny"/);
-  assert.match(markup, /href="https:\/\/space\.bilibili\.com\/13557814"/);
-  assert.match(
-    markup,
-    /href="https:\/\/x9l8rgumba\.feishu\.cn\/docx\/CbvCdvc27opfDwxvTddcfJvDnDf"/,
-  );
+  assert.match(markup, /data-l10n-id="preferences-about-upstream"/);
+  assert.doesNotMatch(markup, /preferences-about-star/);
+  assert.doesNotMatch(markup, /preferences-about-pro-plugins/);
   assert.match(markup, /id="about-version"/);
   assert.match(script, /import \{ config, version \} from/);
   assert.match(script, /preferences-about-version[\s\S]*args: \{ version \}/);
   assert.ok(packageDetails.version);
-  assert.match(zhLocale, /preferences-about-pro-plugins =/);
+  assert.match(
+    zhLocale,
+    /preferences-about-upstream = 上游项目：Zotero Figure/,
+  );
 });
 
 function getRule(selector: string): string {
