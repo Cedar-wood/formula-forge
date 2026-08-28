@@ -593,6 +593,23 @@ main {
   display: none;
 }
 
+.gallery-grid-empty {
+  display: grid;
+  min-width: 0;
+  min-height: 48vh;
+  grid-column: 1 / -1;
+  color: var(--gallery-muted);
+  place-content: center;
+  place-items: center;
+  text-align: center;
+}
+
+.gallery-grid-empty p {
+  max-width: 480px;
+  margin: 0;
+  line-height: 1.5;
+}
+
 .gallery-workspace {
   display: grid;
   min-width: 0;

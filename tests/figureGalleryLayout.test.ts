@@ -182,6 +182,54 @@ test("exposes all requested cross-document filters", () => {
   assert.match(script, /if \(collapsed\) elements\.keywordFilter\.focus\(\)/);
 });
 
+test("keeps gallery navigation and search available when filters match nothing", () => {
+  const renderResults = sourceBetween(
+    "function renderResults(",
+    "function showFilteredEmptyState(",
+  );
+  const filteredEmptyState = sourceBetween(
+    "function showFilteredEmptyState(",
+    "function createComparisonBoard(",
+  );
+
+  assert.match(
+    renderResults,
+    /getGalleryResultPresentation\([\s\S]*allEntries\.length,[\s\S]*filteredEntries\.length,[\s\S]*viewMode,[\s\S]*\)/,
+  );
+  assert.match(
+    renderResults,
+    /resultPresentation === "filtered-inline"[\s\S]*showFilteredEmptyState\(\)/,
+  );
+  assert.match(
+    renderResults,
+    /resultPresentation === "filtered-global"[\s\S]*\? "gallery-empty-filtered"[\s\S]*: "gallery-empty-library"/,
+  );
+  assert.match(filteredEmptyState, /elements\.galleryGrid\.append\(empty\)/);
+  assert.match(
+    filteredEmptyState,
+    /setVisible\(elements\.galleryWorkspace, true\)/,
+  );
+  assert.match(filteredEmptyState, /setVisible\(elements\.galleryGrid, true\)/);
+  assert.doesNotMatch(
+    filteredEmptyState,
+    /setVisible\(elements\.galleryWorkspace, false\)/,
+  );
+  assert.match(filteredEmptyState, /"gallery-empty-filtered"/);
+  assert.match(filteredEmptyState, /setAttribute\("role", "status"\)/);
+  assert.match(filteredEmptyState, /setAttribute\("aria-atomic", "true"\)/);
+  assert.ok(
+    filteredEmptyState.indexOf("elements.galleryGrid.append(empty)") <
+      filteredEmptyState.indexOf(
+        'setLocalizedText(message, "gallery-empty-filtered")',
+      ),
+    "the live status must be mounted before its localized message is updated",
+  );
+  assert.match(
+    css,
+    /\.gallery-grid-empty\s*\{[^}]*display:\s*grid[^}]*min-height:\s*48vh[^}]*grid-column:\s*1 \/ -1[^}]*place-content:\s*center/,
+  );
+});
+
 test("keeps refresh visible and rediscovers the current Zotero library", () => {
   const summaryStart = markup.indexOf('class="gallery-summary"');
   const summaryEnd = markup.indexOf("</div>", summaryStart);

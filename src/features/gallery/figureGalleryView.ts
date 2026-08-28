@@ -40,6 +40,7 @@ import {
 } from "./galleryFilters";
 import { GalleryImageLoadCoordinator } from "./galleryImageLoadCoordinator";
 import { GalleryLibraryLoadCoordinator } from "./galleryLibraryLoadCoordinator";
+import { getGalleryResultPresentation } from "./galleryViewState";
 import {
   FIGURE_GALLERY_IMAGE_SCALE_DEFAULT,
   FIGURE_GALLERY_IMAGE_SCALE_MAX,
@@ -2607,13 +2608,24 @@ function renderResults(
     total: allEntries.length,
   });
 
-  if (!filteredEntries.length) {
+  const resultPresentation = getGalleryResultPresentation(
+    allEntries.length,
+    filteredEntries.length,
+    viewMode,
+  );
+  if (resultPresentation !== "results") {
     comparisonCardReuse = undefined;
     releaseUnusedComparisonCards(reusableCards);
-    showState(
-      "empty",
-      allEntries.length ? "gallery-empty-filtered" : "gallery-empty-library",
-    );
+    if (resultPresentation === "filtered-inline") {
+      showFilteredEmptyState();
+    } else {
+      showState(
+        "empty",
+        resultPresentation === "filtered-global"
+          ? "gallery-empty-filtered"
+          : "gallery-empty-library",
+      );
+    }
     return;
   }
 
@@ -2635,6 +2647,20 @@ function renderResults(
   createGalleryColumns();
   createObservers(renderVersion);
   appendNextPage(renderVersion);
+}
+
+function showFilteredEmptyState(): void {
+  const empty = document.createElement("section");
+  empty.className = "gallery-grid-empty";
+  empty.setAttribute("aria-atomic", "true");
+  empty.setAttribute("role", "status");
+  const message = document.createElement("p");
+  empty.append(message);
+  elements.galleryGrid.append(empty);
+  setLocalizedText(message, "gallery-empty-filtered");
+  setVisible(elements.state, false);
+  setVisible(elements.galleryWorkspace, true);
+  setVisible(elements.galleryGrid, true);
 }
 
 function createComparisonBoard(
