@@ -24,6 +24,7 @@ import {
   createEmptyFormulaCase,
   createLegacyFormulaCase,
   getProjectedFormulaLatex,
+  serializeFormulaCase,
 } from "../formula/cases/formulaCaseCodec";
 import {
   FormulaRepository,
@@ -40,8 +41,13 @@ import { ImageWriteTransaction } from "./imageWriteTransaction";
 import {
   acquireFigureResultAttachmentLock,
   getFigureResultAttachmentDirectory,
+  getFigureResultMigrationBackupDirectory,
   getFigureResultResultsDirectory,
 } from "./figureResultAttachmentLocks";
+import {
+  FigureResultMigrationManager,
+  type MigrationFileWrite,
+} from "./figureResultMigrationManager";
 
 export const DEFAULT_FIGURE_RESULT_ANALYSIS_IDENTITY: FigureResultAnalysisIdentity =
   Object.freeze({
@@ -61,6 +67,14 @@ export interface FigureResultTranslationUpdate {
 export interface FigureResultStoreOptions {
   analysisIdentity?: FigureResultAnalysisIdentity;
 }
+
+export interface FigureResultCommitEvent {
+  attachmentKey: string;
+  libraryID: number;
+  resultID?: string;
+}
+
+type FigureResultCommitListener = (event: FigureResultCommitEvent) => void;
 
 export interface StoredFigureResult extends FigureResultRecord {
   imagePath: string;
@@ -122,12 +136,76 @@ interface LoadedFigureResultManifest extends FigureResultManifest {
 
 export class FigureResultStore {
   private readonly analysisIdentity: FigureResultAnalysisIdentity;
+  private readonly blockedMigrations = new Map<string, Error>();
+  private readonly commitListeners = new Set<FigureResultCommitListener>();
   private readonly formulaRepository = new FormulaRepository();
+  private migrationManager: FigureResultMigrationManager | undefined;
 
   constructor(options: FigureResultStoreOptions = {}) {
     this.analysisIdentity = manifestCodec.normalizeFigureResultAnalysisIdentity(
       options.analysisIdentity ?? DEFAULT_FIGURE_RESULT_ANALYSIS_IDENTITY,
     );
+  }
+
+  public subscribeCommits(listener: FigureResultCommitListener): () => void {
+    this.commitListeners.add(listener);
+    return () => this.commitListeners.delete(listener);
+  }
+
+  /** Recovers only operation directories recorded under migration-backups. */
+  public async recoverPendingMigrations(): Promise<void> {
+    const backupRoot = getFigureResultMigrationBackupDirectory();
+    let libraryPaths: string[];
+    try {
+      if (!(await IOUtils.exists(backupRoot))) return;
+      libraryPaths = await IOUtils.getChildren(backupRoot);
+    } catch (error) {
+      // Do not prevent the add-on from starting. Every attachment read still
+      // performs its own locked recovery before touching result data.
+      Zotero.logError(toError(error));
+      return;
+    }
+    for (const libraryPath of libraryPaths) {
+      const libraryID = Number(PathUtils.filename(libraryPath));
+      if (!Number.isInteger(libraryID) || libraryID < 0) {
+        Zotero.logError(
+          new Error(
+            `Invalid migration backup library directory: ${libraryPath}`,
+          ),
+        );
+        continue;
+      }
+      let operationPaths: string[];
+      try {
+        operationPaths = await IOUtils.getChildren(libraryPath);
+      } catch (error) {
+        Zotero.logError(toError(error));
+        continue;
+      }
+      for (const operationPath of operationPaths) {
+        const attachmentKey = PathUtils.filename(operationPath);
+        const key = migrationAttachmentKey(libraryID, attachmentKey);
+        let release: (() => void) | undefined;
+        try {
+          release = await acquireFigureResultAttachmentLock(
+            libraryID,
+            attachmentKey,
+          );
+          await this.getMigrationManager().recoverAttachment(
+            libraryID,
+            attachmentKey,
+            getFigureResultAttachmentDirectory(libraryID, attachmentKey),
+          );
+          this.blockedMigrations.delete(key);
+        } catch (error) {
+          const failure = toError(error);
+          this.blockedMigrations.set(key, failure);
+          Zotero.logError(failure);
+        } finally {
+          release?.();
+        }
+      }
+    }
   }
 
   public async list(item: Zotero.Item): Promise<StoredFigureResult[]> {
@@ -240,6 +318,7 @@ export class FigureResultStore {
         existing,
         appended.formulaCase,
       );
+      this.notifyCommit(item, resultID);
       return {
         ...appended,
         result: this.withImagePath(item, projected),
@@ -565,6 +644,7 @@ export class FigureResultStore {
         },
       );
       const updated = this.projectFormulaResult(existing, appended.formulaCase);
+      this.notifyCommit(item, resultID);
       return this.withImagePath(item, updated);
     } finally {
       release();
@@ -1123,6 +1203,7 @@ export class FigureResultStore {
         ignoreAbsent: true,
         recursive: true,
       });
+      this.notifyCommit(item);
       return results;
     } finally {
       release();
@@ -1141,6 +1222,20 @@ export class FigureResultStore {
   private async readManifest(
     item: Zotero.Item,
   ): Promise<LoadedFigureResultManifest> {
+    const attachmentDirectory = this.getAttachmentDirectory(item);
+    const migrationKey = migrationAttachmentKey(item.libraryID, item.key);
+    try {
+      await this.getMigrationManager().recoverAttachment(
+        item.libraryID,
+        item.key,
+        attachmentDirectory,
+      );
+      this.blockedMigrations.delete(migrationKey);
+    } catch (error) {
+      const failure = toError(error);
+      this.blockedMigrations.set(migrationKey, failure);
+      throw failure;
+    }
     const path = this.getManifestPath(item);
     if (!(await IOUtils.exists(path))) return this.emptyManifest(item);
     let source: string;
@@ -1162,9 +1257,8 @@ export class FigureResultStore {
       throw error;
     }
 
-    const attachmentDirectory = this.getAttachmentDirectory(item);
     const formulaCases = new Map<string, FormulaCase>();
-    let migratedLegacyLatex = false;
+    const migrationWrites: MigrationFileWrite[] = [];
     for (const result of manifest.results) {
       if (result.kind !== "formula") continue;
       const imageIdentity = this.getFormulaImageIdentity(manifest, result);
@@ -1183,36 +1277,63 @@ export class FigureResultStore {
           result.latex,
           getMigrationTimestamp(manifest.updatedAt),
         );
-        await this.formulaRepository.write(attachmentDirectory, formulaCase);
+        migrationWrites.push({
+          relativePath: `formula-cases/${result.id}.json`,
+          source: serializeFormulaCase(formulaCase),
+        });
       }
-      if (manifest.schemaVersion === 6 && result.latex) {
-        migratedLegacyLatex = true;
+      if (formulaCase) formulaCases.set(result.id, formulaCase);
+    }
+
+    if (
+      manifest.schemaVersion <
+      manifestCodec.FIGURE_RESULT_MANIFEST_SCHEMA_VERSION
+    ) {
+      const migratedManifest = manifestCodec.createFigureResultManifest({
+        analysisIdentity: this.analysisIdentity,
+        attachmentKey: item.key,
+        imageCache: manifest.imageCache,
+        libraryID: item.libraryID,
+        results: manifest.results.map(withoutFormulaLatex),
+        translations: manifest.translations,
+        updatedAt: getMigrationTimestamp(manifest.updatedAt),
+      });
+      migrationWrites.push({
+        relativePath: "manifest.json",
+        source: manifestCodec.serializeFigureResultManifest(migratedManifest),
+      });
+      try {
+        await this.getMigrationManager().migrate({
+          attachmentDirectory,
+          attachmentKey: item.key,
+          files: migrationWrites,
+          libraryID: item.libraryID,
+          sourceSchemaVersion: manifest.schemaVersion,
+          targetSchemaVersion:
+            manifestCodec.FIGURE_RESULT_MANIFEST_SCHEMA_VERSION,
+        });
+      } catch (error) {
+        const failure = toError(error);
+        this.blockedMigrations.set(migrationKey, failure);
+        throw failure;
       }
+      manifest = migratedManifest;
+      this.notifyCommit(item);
+    }
+
+    for (const result of manifest.results) {
+      if (result.kind !== "formula") continue;
+      const imageIdentity = this.getFormulaImageIdentity(manifest, result);
+      let formulaCase = formulaCases.get(result.id);
       if (formulaCase && formulaCase.imageIdentity !== imageIdentity) {
         formulaCase = await this.formulaRepository.updateImageIdentity(
           attachmentDirectory,
           result.id,
           imageIdentity,
         );
+        if (formulaCase) formulaCases.set(result.id, formulaCase);
+        else formulaCases.delete(result.id);
       }
-      if (formulaCase) formulaCases.set(result.id, formulaCase);
-    }
-
-    if (migratedLegacyLatex) {
-      // Write the case first, then remove legacy LaTeX from the manifest. A
-      // crash between the moves is safe because the deterministic case is
-      // detected on the next read instead of creating a duplicate candidate.
-      await this.commit(
-        item,
-        manifest.results,
-        manifest.translations,
-        manifest.imageCache,
-      );
-      manifest = {
-        ...manifest,
-        results: manifest.results.map(withoutFormulaLatex),
-        schemaVersion: manifestCodec.FIGURE_RESULT_MANIFEST_SCHEMA_VERSION,
-      };
     }
 
     return {
@@ -1273,6 +1394,7 @@ export class FigureResultStore {
         manifestCodec.serializeFigureResultManifest(manifest),
       );
       await IOUtils.move(temporaryPath, path, { noOverwrite: false });
+      this.notifyCommit(item);
       try {
         await this.formulaRepository.prune(
           this.getAttachmentDirectory(item),
@@ -1455,6 +1577,7 @@ export class FigureResultStore {
               resultID,
               input,
             );
+      this.notifyCommit(item, resultID);
       return {
         formulaCase,
         result: this.withImagePath(
@@ -1486,6 +1609,7 @@ export class FigureResultStore {
         throw new Error("Formula image changed during recognition or review");
       }
       const formulaCase = await mutate(this.getAttachmentDirectory(item));
+      this.notifyCommit(item, resultID);
       return {
         formulaCase,
         result: this.withImagePath(
@@ -1561,6 +1685,13 @@ export class FigureResultStore {
     return getFigureResultAttachmentDirectory(item.libraryID, item.key);
   }
 
+  private getMigrationManager(): FigureResultMigrationManager {
+    this.migrationManager ??= new FigureResultMigrationManager(
+      getFigureResultMigrationBackupDirectory(),
+    );
+    return this.migrationManager;
+  }
+
   private getImagesDirectory(item: Zotero.Item): string {
     return PathUtils.join(this.getAttachmentDirectory(item), "images");
   }
@@ -1580,6 +1711,21 @@ export class FigureResultStore {
     signal?: AbortSignal,
   ): Promise<() => void> {
     return acquireFigureResultAttachmentLock(item.libraryID, item.key, signal);
+  }
+
+  private notifyCommit(item: Zotero.Item, resultID?: string): void {
+    const event: FigureResultCommitEvent = {
+      attachmentKey: item.key,
+      libraryID: item.libraryID,
+      ...(resultID ? { resultID } : {}),
+    };
+    for (const listener of this.commitListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        Zotero.logError(toError(error));
+      }
+    }
   }
 }
 
@@ -1646,6 +1792,13 @@ function withoutFormulaLatex(result: FigureResultRecord): FigureResultRecord {
 
 function getMigrationTimestamp(value: string): string {
   return Number.isFinite(Date.parse(value)) ? value : new Date().toISOString();
+}
+
+function migrationAttachmentKey(
+  libraryID: number,
+  attachmentKey: string,
+): string {
+  return `${libraryID}:${attachmentKey}`;
 }
 
 function figureResultRecordsMatch(

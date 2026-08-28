@@ -39,3 +39,35 @@ test("removes a cancelled waiter and admits the next one", async () => {
   const releaseAfterCleanup = await mutex.acquire("attachment");
   releaseAfterCleanup();
 });
+
+test("returns keyed attachment locks to an empty baseline through 10 cancellation rounds", async () => {
+  const mutex = new KeyedAsyncMutex<string>();
+  const diagnostics = mutex as unknown as {
+    entries: Map<
+      string,
+      {
+        permits: { activeCount: number; pendingCount: number };
+        references: number;
+      }
+    >;
+  };
+
+  for (let round = 0; round < 10; round++) {
+    const releaseHolder = await mutex.acquire("attachment");
+    const controller = new AbortController();
+    const cancelled = mutex.acquire("attachment", controller.signal);
+    const next = mutex.acquire("attachment");
+
+    controller.abort();
+    await assert.rejects(cancelled, OperationCancelledError);
+    releaseHolder();
+    const releaseNext = await next;
+    releaseNext();
+
+    assert.equal(
+      diagnostics.entries.size,
+      0,
+      `round ${round + 1} leaked a keyed lock entry`,
+    );
+  }
+});

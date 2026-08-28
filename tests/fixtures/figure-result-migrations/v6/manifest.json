@@ -1,0 +1,42 @@
+{
+  "analysisIdentity": {
+    "analysisVersion": 1,
+    "modelHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "previewVersion": "fixture-v6"
+  },
+  "attachmentKey": "ATTACHMENT",
+  "imageCache": {
+    "1-e5mt6f": {
+      "analysisVersion": 1,
+      "fingerprint": "0|10.0,20.0,110.0,80.0|Formula 1|(1)|10.0,20.0,110.0,80.0",
+      "modelHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previewVersion": "fixture-v6",
+      "sourceFingerprint": "fixture-source-v6"
+    }
+  },
+  "libraryID": 4,
+  "results": [
+    {
+      "comment": "(1)",
+      "id": "1-e5mt6f",
+      "imageFile": "images/1-e5mt6f.png",
+      "kind": "formula",
+      "latex": "\\int_0^1 x\\,dx",
+      "pageIndex": 0,
+      "pageLabel": "1",
+      "rect": [10, 20, 110, 80],
+      "tag": "Formula 1"
+    }
+  ],
+  "schemaVersion": 6,
+  "translations": {
+    "1-e5mt6f": {
+      "zotero-pdf-translate/v1:zh-CN": {
+        "source": "(1)",
+        "text": "（1）",
+        "translatedAt": "2025-06-01T00:00:00.000Z"
+      }
+    }
+  },
+  "updatedAt": "2025-06-01T00:00:00.000Z"
+}

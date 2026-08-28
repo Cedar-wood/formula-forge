@@ -1,0 +1,18 @@
+{
+  "attachmentKey": "ATTACHMENT",
+  "libraryID": 4,
+  "results": [
+    {
+      "comment": "(1)",
+      "id": "1-e5mt6f",
+      "imageFile": "images/1-e5mt6f.png",
+      "kind": "formula",
+      "pageIndex": 0,
+      "pageLabel": "1",
+      "rect": [10, 20, 110, 80],
+      "tag": "Formula 1"
+    }
+  ],
+  "schemaVersion": 1,
+  "updatedAt": "2025-01-01T00:00:00.000Z"
+}

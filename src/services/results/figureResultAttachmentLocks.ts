@@ -3,6 +3,8 @@ import { KeyedAsyncMutex } from "../concurrency/keyedAsyncMutex";
 
 export const FIGURE_RESULT_RESULTS_DIRECTORY_NAME = "results";
 export const FIGURE_RESULT_RECYCLE_DIRECTORY_NAME = "recycle";
+export const FIGURE_RESULT_MIGRATION_BACKUP_DIRECTORY_NAME =
+  "migration-backups";
 
 const attachmentLocks = new KeyedAsyncMutex<string>();
 const recycleOperationLocks = new KeyedAsyncMutex<string>();
@@ -33,6 +35,16 @@ export function getFigureResultRecycleDirectory(
   return PathUtils.join(
     getFigureResultDataDirectory(zoteroDataDirectory),
     FIGURE_RESULT_RECYCLE_DIRECTORY_NAME,
+  );
+}
+
+/** Returns the isolated journal/backup root used only by schema migrations. */
+export function getFigureResultMigrationBackupDirectory(
+  zoteroDataDirectory = Zotero.DataDirectory.dir,
+): string {
+  return PathUtils.join(
+    getFigureResultDataDirectory(zoteroDataDirectory),
+    FIGURE_RESULT_MIGRATION_BACKUP_DIRECTORY_NAME,
   );
 }
 

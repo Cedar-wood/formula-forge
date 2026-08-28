@@ -49,6 +49,51 @@ test("figure result fingerprints and IDs are stable after normalization", () => 
   );
 });
 
+test("publishes one attachment commit stream for manifest and formula changes", async () => {
+  const harness = installStoreHarness();
+  const store = new FigureResultStore();
+  const commits: Array<{
+    attachmentKey: string;
+    libraryID: number;
+    resultID?: string;
+  }> = [];
+  const unsubscribe = store.subscribeCommits((event) => commits.push(event));
+  try {
+    const seeded = await store.reconcilePage(
+      harness.item,
+      0,
+      [makeCandidate({ comment: "(1)", tag: "Formula 1" })],
+      [bytes(1)],
+      "replace-page",
+    );
+    const input = await store.readFormulaRecognitionInput(
+      harness.item,
+      seeded.results[0].id,
+    );
+    assert.ok(input);
+    await store.appendFormulaCandidate(harness.item, seeded.results[0].id, {
+      expectedImageIdentity: input.imageIdentity,
+      expectedRevision: input.caseRevision,
+      latex: "x^2",
+      source: "recognition",
+    });
+    await store.clear(harness.item);
+
+    assert.deepEqual(commits, [
+      { attachmentKey: "ATTACHMENT", libraryID: 4 },
+      {
+        attachmentKey: "ATTACHMENT",
+        libraryID: 4,
+        resultID: seeded.results[0].id,
+      },
+      { attachmentKey: "ATTACHMENT", libraryID: 4 },
+    ]);
+  } finally {
+    unsubscribe();
+    harness.restore();
+  }
+});
+
 test("replace-page replaces only that page and removes obsolete images", async () => {
   const harness = installStoreHarness();
   const store = new FigureResultStore();
