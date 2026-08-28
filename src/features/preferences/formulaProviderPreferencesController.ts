@@ -8,6 +8,7 @@ import {
   FormulaLatexServiceError,
   FORMULA_REQUEST_TIMEOUT_MS,
 } from "../../services/formula/formulaLatexService";
+import { withFormulaCredentialMutation } from "../../services/formula/credentialMutation";
 import type {
   FormulaLatexBatchDisclosure,
   FormulaLatexBatchProgress,
@@ -51,6 +52,7 @@ export class FormulaProviderPreferencesController {
   private readonly configuration: FormulaProviderConfiguration;
   private draftProfileID = createProfileID();
   private readonly deleteProfileButton: Element;
+  private deletingProfile = false;
   private readonly endpointInput: HTMLInputElement;
   private readonly existingFormulaButton: Element;
   private existingFormulaController?: AbortController;
@@ -225,13 +227,25 @@ export class FormulaProviderPreferencesController {
   }
 
   private async deleteSelectedProfile(): Promise<void> {
+    if (this.deletingProfile || this.validationController) return;
     const profile = this.configuration.profiles.get(this.profileSelect.value);
     if (!profile) return;
     this.cancelValidation();
-    await this.configuration.credentials.remove(profile.credentialRef);
-    this.configuration.profiles.remove(profile.id);
-    this.disableAutomaticRecognition();
-    await this.refreshProfileSelect();
+    this.deletingProfile = true;
+    this.setProfileMutationBusy(true);
+    try {
+      await withFormulaCredentialMutation(profile.credentialRef, async () => {
+        await this.configuration.credentials.remove(profile.credentialRef);
+        this.configuration.profiles.remove(profile.id);
+      });
+      this.disableAutomaticRecognition();
+      await this.refreshProfileSelect();
+    } catch (error) {
+      this.renderValidation(false, localizeFormulaProviderError(error));
+    } finally {
+      this.deletingProfile = false;
+      this.restoreProfileMutationControls();
+    }
   }
 
   private applyAdapterDefaults(): void {
@@ -258,37 +272,59 @@ export class FormulaProviderPreferencesController {
   }
 
   private async verifyAndSave(): Promise<void> {
+    if (this.closed || this.deletingProfile) return;
     this.cancelValidation();
     const controller = new this.window.AbortController();
     this.validationController = controller;
     const token = ++this.validationToken;
-    this.verifyButton.setAttribute("disabled", "true");
+    this.setProfileMutationBusy(true);
     this.status.setAttribute("data-state", "checking");
     this.status.textContent = getString("preferences-provider-status-checking");
     try {
       const profile = this.collectProfile();
-      const credential =
-        this.apiKeyInput.value.trim() ||
-        (await this.configuration.credentials.get(profile.credentialRef)) ||
-        "";
-      const adapter = this.configuration.providers.require(profile);
-      await adapter.validateProfile({
-        credential,
-        profile,
-        signal: controller.signal,
-      });
-      const persistence = await this.configuration.credentials.set(
+      await withFormulaCredentialMutation(
         profile.credentialRef,
-        credential,
+        async () => {
+          const credential =
+            this.apiKeyInput.value.trim() ||
+            (await this.configuration.credentials.get(profile.credentialRef)) ||
+            "";
+          const adapter = this.configuration.providers.require(profile);
+          await adapter.validateProfile({
+            credential,
+            profile,
+            signal: controller.signal,
+          });
+          if (this.closed || token !== this.validationToken) return;
+
+          // Persist non-secret metadata first. A crash or superseded window
+          // may leave an invalid profile, but never an unowned credential.
+          const previousProfile = this.configuration.profiles.get(profile.id);
+          this.configuration.profiles.upsert(profile);
+          let persistence: CredentialPersistence;
+          try {
+            persistence = await this.configuration.credentials.set(
+              profile.credentialRef,
+              credential,
+            );
+          } catch (error) {
+            if (previousProfile) {
+              this.configuration.profiles.upsert(previousProfile);
+            } else {
+              this.configuration.profiles.remove(profile.id);
+            }
+            throw error;
+          }
+          if (this.closed || token !== this.validationToken) return;
+          this.configuration.profiles.setActive(profile.id);
+          this.configuration.profiles.setValidated(profile.id);
+          this.apiKeyInput.value = "";
+          await this.refreshProfileSelect(profile.id);
+          if (this.closed || token !== this.validationToken) return;
+          this.renderValidation(true, undefined, persistence);
+        },
+        controller.signal,
       );
-      if (this.closed || token !== this.validationToken) return;
-      this.configuration.profiles.upsert(profile);
-      this.configuration.profiles.setActive(profile.id);
-      this.configuration.profiles.setValidated(profile.id);
-      this.apiKeyInput.value = "";
-      await this.refreshProfileSelect(profile.id);
-      if (this.closed || token !== this.validationToken) return;
-      this.renderValidation(true, undefined, persistence);
     } catch (error) {
       if (
         this.closed ||
@@ -303,8 +339,8 @@ export class FormulaProviderPreferencesController {
       if (this.validationController === controller) {
         this.validationController = undefined;
       }
-      if (!this.closed && token === this.validationToken) {
-        this.verifyButton.removeAttribute("disabled");
+      if (!this.closed && !this.validationController) {
+        this.restoreProfileMutationControls();
       }
     }
   }
@@ -338,6 +374,34 @@ export class FormulaProviderPreferencesController {
     setPref("autoRecognizeFormula", false);
     this.autoRecognizeFormula.checked = false;
     this.autoRecognizeFormulaRow.setAttribute("hidden", "true");
+  }
+
+  private restoreProfileMutationControls(): void {
+    if (this.closed || this.deletingProfile || this.validationController) {
+      return;
+    }
+    this.setProfileMutationBusy(false);
+    if (this.configuration.profiles.get(this.profileSelect.value)) {
+      this.deleteProfileButton.removeAttribute("disabled");
+    } else {
+      this.deleteProfileButton.setAttribute("disabled", "true");
+    }
+  }
+
+  private setProfileMutationBusy(busy: boolean): void {
+    for (const control of [
+      this.adapterSelect,
+      this.apiKeyInput,
+      this.deleteProfileButton,
+      this.endpointInput,
+      this.modelInput,
+      this.nameInput,
+      this.newProfileButton,
+      this.profileSelect,
+      this.verifyButton,
+    ]) {
+      control.toggleAttribute("disabled", busy);
+    }
   }
 
   private updateAutomaticRecognitionPreference(): void {

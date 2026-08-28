@@ -3,6 +3,7 @@ import type {
   CredentialStore,
   CredentialStoreCapability,
 } from "../../domain/credentials";
+import { CredentialStoreUnavailableError } from "../../domain/credentials";
 import {
   normalizeCredential,
   normalizeCredentialRef,
@@ -110,13 +111,25 @@ export class FallbackCredentialStore implements CredentialStore {
 
   public async remove(credentialRef: string): Promise<void> {
     const normalizedRef = normalizeCredentialRef(credentialRef);
-    await this.session.remove(normalizedRef);
+    let capability: CredentialStoreCapability;
     try {
-      if ((await this.secure.probe()).securePersistence) {
-        await this.secure.remove(normalizedRef);
-      }
+      capability = await this.secure.probe();
     } catch {
-      // Removing a session value must still succeed if secure storage is down.
+      throw new CredentialStoreUnavailableError();
+    }
+    if (!capability.securePersistence) {
+      throw new CredentialStoreUnavailableError();
+    }
+    try {
+      await this.secure.remove(normalizedRef);
+      if ((await this.secure.get(normalizedRef)) !== undefined) {
+        throw new CredentialStoreUnavailableError();
+      }
+      await this.session.remove(normalizedRef);
+    } catch (error) {
+      throw error instanceof CredentialStoreUnavailableError
+        ? error
+        : new CredentialStoreUnavailableError();
     }
   }
 }

@@ -42,26 +42,66 @@ export interface ZoteroLoginBackend {
 }
 
 export class ZoteroSecureCredentialStore implements CredentialStore {
+  private capabilityProbe?: Promise<CredentialStoreCapability>;
+
   constructor(private readonly backend = createDefaultBackend()) {}
 
   public async probe(): Promise<CredentialStoreCapability> {
-    if (!this.backend) return { securePersistence: false };
+    this.capabilityProbe ??= this.runCapabilityProbe();
+    return this.capabilityProbe;
+  }
+
+  private async runCapabilityProbe(): Promise<CredentialStoreCapability> {
+    const backend = this.backend;
+    if (!backend) return { securePersistence: false };
+    const suffix = `${Date.now().toString(36)}-${Math.random()
+      .toString(36)
+      .slice(2, 12)}`;
+    const credentialRef = `formula-forge:probe:${suffix}`;
+    const credential = `probe-${suffix}`;
     try {
-      await this.backend.initializationPromise;
-      this.backend.findLogins(CREDENTIAL_ORIGIN, null, CREDENTIAL_REALM);
+      await backend.initializationPromise;
+      const login = backend.createLogin(
+        CREDENTIAL_ORIGIN,
+        null,
+        CREDENTIAL_REALM,
+        credentialRef,
+        credential,
+      );
+      await backend.addLogin(login);
+      const written = findCredentialLogins(backend, credentialRef);
+      if (written[written.length - 1]?.password !== credential) {
+        throw new CredentialStoreUnavailableError();
+      }
+      for (const candidate of written) await backend.removeLogin(candidate);
+      if (findCredentialLogins(backend, credentialRef).length !== 0) {
+        throw new CredentialStoreUnavailableError();
+      }
       return { securePersistence: true };
     } catch {
+      try {
+        for (const candidate of findCredentialLogins(backend, credentialRef)) {
+          await backend.removeLogin(candidate);
+        }
+      } catch {
+        // A failed cleanup means the backend is not safe for persistent use.
+      }
       return { securePersistence: false };
     }
   }
 
   public async get(credentialRef: string): Promise<string | undefined> {
     const backend = await this.requireBackend();
-    const matches = findCredentialLogins(
-      backend,
-      normalizeCredentialRef(credentialRef),
-    );
-    return matches[matches.length - 1]?.password;
+    try {
+      const matches = findCredentialLogins(
+        backend,
+        normalizeCredentialRef(credentialRef),
+      );
+      return matches[matches.length - 1]?.password;
+    } catch (error) {
+      this.invalidateCapability();
+      throw error;
+    }
   }
 
   public async getPersistence(
@@ -75,37 +115,49 @@ export class ZoteroSecureCredentialStore implements CredentialStore {
     credential: string,
   ): Promise<CredentialPersistence> {
     const backend = await this.requireBackend();
-    const normalizedRef = normalizeCredentialRef(credentialRef);
-    const normalizedCredential = normalizeCredential(credential);
-    const matches = findCredentialLogins(backend, normalizedRef);
-    const replacement = backend.createLogin(
-      CREDENTIAL_ORIGIN,
-      null,
-      CREDENTIAL_REALM,
-      normalizedRef,
-      normalizedCredential,
-    );
-    if (matches.length > 0) {
-      await backend.modifyLogin(matches[0], replacement);
-      for (const duplicate of matches.slice(1)) {
-        await backend.removeLogin(duplicate);
+    try {
+      const normalizedRef = normalizeCredentialRef(credentialRef);
+      const normalizedCredential = normalizeCredential(credential);
+      const matches = findCredentialLogins(backend, normalizedRef);
+      const replacement = backend.createLogin(
+        CREDENTIAL_ORIGIN,
+        null,
+        CREDENTIAL_REALM,
+        normalizedRef,
+        normalizedCredential,
+      );
+      if (matches.length > 0) {
+        await backend.modifyLogin(matches[0], replacement);
+        for (const duplicate of matches.slice(1)) {
+          await backend.removeLogin(duplicate);
+        }
+      } else {
+        await backend.addLogin(replacement);
       }
-    } else {
-      await backend.addLogin(replacement);
+      const stored = findCredentialLogins(backend, normalizedRef);
+      if (stored.length !== 1 || stored[0]?.password !== normalizedCredential) {
+        throw new CredentialStoreUnavailableError();
+      }
+      return "secure";
+    } catch (error) {
+      this.invalidateCapability();
+      throw error;
     }
-    if ((await this.get(normalizedRef)) !== normalizedCredential) {
-      throw new CredentialStoreUnavailableError();
-    }
-    return "secure";
   }
 
   public async remove(credentialRef: string): Promise<void> {
     const backend = await this.requireBackend();
-    for (const login of findCredentialLogins(
-      backend,
-      normalizeCredentialRef(credentialRef),
-    )) {
-      await backend.removeLogin(login);
+    try {
+      const normalizedRef = normalizeCredentialRef(credentialRef);
+      for (const login of findCredentialLogins(backend, normalizedRef)) {
+        await backend.removeLogin(login);
+      }
+      if (findCredentialLogins(backend, normalizedRef).length !== 0) {
+        throw new CredentialStoreUnavailableError();
+      }
+    } catch (error) {
+      this.invalidateCapability();
+      throw error;
     }
   }
 
@@ -114,6 +166,10 @@ export class ZoteroSecureCredentialStore implements CredentialStore {
       throw new CredentialStoreUnavailableError();
     }
     return this.backend;
+  }
+
+  private invalidateCapability(): void {
+    this.capabilityProbe = undefined;
   }
 }
 

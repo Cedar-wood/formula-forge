@@ -85,14 +85,50 @@ test("FallbackCredentialStore keeps new credentials in session memory when secur
   assert.deepEqual(await fallback.probe(), { securePersistence: false });
 });
 
+test("FallbackCredentialStore does not claim deletion while secure storage is unavailable", async () => {
+  const fallback = new FallbackCredentialStore(
+    new FakeCredentialStore(false),
+    new MemoryCredentialStore(),
+  );
+
+  await fallback.set("formula-provider:test", "secret");
+  await assert.rejects(
+    fallback.remove("formula-provider:test"),
+    /Secure credential storage is unavailable/,
+  );
+
+  assert.equal(await fallback.get("formula-provider:test"), "secret");
+});
+
+test("FallbackCredentialStore refuses to hide a secure removal failure", async () => {
+  const secure = new FakeCredentialStore(true);
+  await secure.set("formula-provider:test", "secret");
+  secure.remove = async () => {
+    throw new Error("locked login database");
+  };
+  const fallback = new FallbackCredentialStore(
+    secure,
+    new MemoryCredentialStore(),
+  );
+
+  await assert.rejects(
+    fallback.remove("formula-provider:test"),
+    /Secure credential storage is unavailable/,
+  );
+  assert.equal(secure.values.get("formula-provider:test"), "secret");
+});
+
 test("ZoteroSecureCredentialStore uses a Formula Forge-only login namespace", async () => {
   const logins: ZoteroLoginRecord[] = [];
   const legacyLogins: ZoteroLoginRecord[] = [
     { password: "original-add-on-secret", username: "formula-provider:test" },
   ];
   const namespaceRequests: Array<{ origin: string; realm: string }> = [];
+  let addCalls = 0;
+  let removeCalls = 0;
   const backend: ZoteroLoginBackend = {
     addLogin: (login) => {
+      addCalls += 1;
       logins.push(login);
     },
     createLogin: (origin, _action, realm, username, password) => {
@@ -122,12 +158,18 @@ test("ZoteroSecureCredentialStore uses a Formula Forge-only login namespace", as
       logins[index] = newLogin;
     },
     removeLogin: (login) => {
+      removeCalls += 1;
       logins.splice(logins.indexOf(login), 1);
     },
   };
   const store = new ZoteroSecureCredentialStore(backend);
 
   assert.deepEqual(await store.probe(), { securePersistence: true });
+  assert.equal(addCalls, 1, "probe must perform a live write");
+  assert.equal(removeCalls, 1, "probe must clean up its canary login");
+  assert.equal(logins.length, 0);
+  assert.deepEqual(await store.probe(), { securePersistence: true });
+  assert.equal(addCalls, 1, "successful probe is cached for this process");
   assert.equal(
     await store.get("formula-provider:test"),
     undefined,
