@@ -45,8 +45,11 @@ interface ReaderDocumentRegistration {
   handlePageHide(): void;
 }
 
+const pendingReaderToolbarCleanups = new Set<ReaderToolbarRegistration>();
+
 export class FigureReaderController {
   private readonly activeAnalyses = new Map<PdfReader, AbortController>();
+  private disposed = false;
   private hydrateTimeoutID?: number;
   private prewarmIdleID?: number;
   private prewarmScheduled = false;
@@ -70,6 +73,7 @@ export class FigureReaderController {
 
   private readonly renderReaderHandler: _ZoteroTypes.Reader.EventHandler<"renderToolbar"> =
     ({ doc, reader }) => {
+      if (!this.started) return;
       if (reader.type !== "pdf" || !this.ownsReader(reader)) return;
       this.attachReaderSafely(reader as PdfReader, doc);
     };
@@ -101,17 +105,28 @@ export class FigureReaderController {
   }
 
   public start(): void {
-    if (this.started) return;
+    if (this.disposed || this.started) return;
     this.started = true;
+    const cleanupError = retryPendingReaderToolbarCleanups();
+    if (cleanupError) {
+      Zotero.logError(cleanupError);
+      this.started = false;
+      return;
+    }
     this.readerToolbarRegistration = this.readerHost.registerToolbarListener(
       this.renderReaderHandler,
       config.addonID,
     );
     if (!this.readerToolbarRegistration.active) {
+      const registration = this.readerToolbarRegistration;
       Zotero.logError(
-        this.readerToolbarRegistration.error ??
+        registration.error ??
           new Error("Zotero Reader sidebar integration is unavailable"),
       );
+      const disposeError = registration.dispose();
+      if (disposeError) Zotero.logError(disposeError);
+      this.readerToolbarRegistration = undefined;
+      this.started = false;
       return;
     }
     this.hydrateExistingReaders();
@@ -133,11 +148,19 @@ export class FigureReaderController {
   }
 
   public dispose(): void {
-    if (!this.started) return;
+    if (this.disposed) return;
+    this.disposed = true;
     this.started = false;
-    const unregisterError = this.readerToolbarRegistration?.dispose();
-    this.readerToolbarRegistration = undefined;
-    if (unregisterError) Zotero.logError(unregisterError);
+    const registration = this.readerToolbarRegistration;
+    let unregisterError: Error | undefined;
+    for (let attempt = 0; registration?.active && attempt < 3; attempt++) {
+      unregisterError = registration.dispose();
+    }
+    if (!registration?.active) this.readerToolbarRegistration = undefined;
+    if (unregisterError && registration?.active) {
+      pendingReaderToolbarCleanups.add(registration);
+      Zotero.logError(unregisterError);
+    }
     for (const controller of this.activeAnalyses.values()) controller.abort();
     this.activeAnalyses.clear();
     this.unsubscribeFormulaLatex();
@@ -180,6 +203,7 @@ export class FigureReaderController {
     this.refreshSidebarControls(reader);
     const panel = this.sidebarPanels.get(reader);
     let latestProgress = 0;
+    let analysisSucceeded = false;
     panel?.updateAnalysisProgress(
       getString("progress-initializing"),
       latestProgress,
@@ -197,9 +221,12 @@ export class FigureReaderController {
         {
           signal: controller.signal,
           annotationReader: reader,
-          syncAnnotations: getPref("syncAnnotations") === true,
+          syncAnnotations:
+            getPref("syncAnnotations") === true &&
+            this.readerHost.getCapabilities(reader).annotations,
         },
       );
+      analysisSucceeded = true;
       panel?.updateAnalysisProgress(
         getString("progress-done", {
           args: {
@@ -235,7 +262,9 @@ export class FigureReaderController {
       );
     } finally {
       this.activeAnalyses.delete(reader);
-      this.formulaLatex.recognizeAttachment(attachment);
+      if (analysisSucceeded && this.started && !controller.signal.aborted) {
+        this.formulaLatex.recognizeAttachment(attachment);
+      }
       this.refreshSidebarControls(reader);
       this.reloadSidebarResults(reader);
     }
@@ -473,7 +502,12 @@ export class FigureReaderController {
       return await this.formulaLatex.recognize(
         this.requireAttachment(reader),
         result,
-        { force },
+        {
+          force,
+          ...(force
+            ? { operationNonce: createRecognitionOperationNonce(this.win) }
+            : {}),
+        },
       );
     } catch (error) {
       if (isCancellationError(error)) throw error;
@@ -747,6 +781,26 @@ export class FigureReaderController {
 
 function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value));
+}
+
+function retryPendingReaderToolbarCleanups(): Error | undefined {
+  let lastError: Error | undefined;
+  for (const registration of pendingReaderToolbarCleanups) {
+    for (let attempt = 0; registration.active && attempt < 3; attempt++) {
+      lastError = registration.dispose();
+    }
+    if (!registration.active) pendingReaderToolbarCleanups.delete(registration);
+  }
+  return pendingReaderToolbarCleanups.size ? lastError : undefined;
+}
+
+function createRecognitionOperationNonce(ownerWindow: Window): string {
+  const randomUUID = (
+    ownerWindow.crypto as Crypto & { randomUUID?: () => string }
+  ).randomUUID;
+  return randomUUID
+    ? randomUUID.call(ownerWindow.crypto)
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function hasReaderUI(document: Document | undefined): document is Document {

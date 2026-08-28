@@ -2,7 +2,7 @@
 
 This document describes the current runtime architecture and the invariants that
 must survive refactoring. It is a map for maintainers and coding agents, not a
-replacement for the tests or `AGENTS.md`.
+replacement for the tests or maintainer documentation.
 
 ## Dependency direction
 

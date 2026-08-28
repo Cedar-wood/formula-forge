@@ -121,10 +121,13 @@ test("exposes all requested cross-document filters", () => {
   assert.match(script, /documentTreeSearchTimer = window\.setTimeout/);
   assert.match(script, /documentTreeSearchTimer = undefined/);
   assert.match(script, /event\.key !== "Escape"/);
+  assert.match(script, /function isDocumentTreeSearchActive\(\)/);
+  assert.match(script, /let treeExpansionInitialized = false/);
   assert.match(
     script,
-    /expandedTreeNodeIDs\.add\(treeDocumentNodeID\(documentEntry\.id\)\)/,
+    /isDocumentTreeSearchActive\(\) \|\| expandedTreeNodeIDs\.has\(nodeID\)/,
   );
+  assert.match(script, /populateChildren: \(children\) =>/);
   assert.match(script, /scheduleGalleryImageScalePersistence/);
   assert.match(
     script,
@@ -135,12 +138,31 @@ test("exposes all requested cross-document filters", () => {
     "function setGalleryImageScale(",
     "function scheduleGalleryImageScalePersistence(",
   );
+  const scaleInput = sourceBetween(
+    'elements.scaleRange.addEventListener("input"',
+    'elements.layoutModeToggle.addEventListener("click"',
+  );
+  assert.match(scaleInput, /setGalleryImageScale\([\s\S]*?, true\)/);
   assert.match(scaleUpdate, /viewMode !== "document-columns"/);
   assert.match(
     scaleUpdate,
     /reflowGalleryColumns\(calculateGalleryColumnCount\(\), scrollAnchor\)/,
   );
   assert.match(scaleUpdate, /restoreGalleryScrollAnchor\(scrollAnchor\)/);
+  assert.ok(
+    scaleUpdate.indexOf("applyGalleryDimensionVariables()") <
+      scaleUpdate.indexOf("scheduleGalleryImageScalePersistence()"),
+    "range input must resize the current DOM before deferred persistence",
+  );
+  assert.ok(
+    scaleUpdate.indexOf("captureGalleryScrollAnchor()") <
+      scaleUpdate.indexOf("imageScale = next"),
+    "range input must capture the visible card before reflow",
+  );
+  assert.doesNotMatch(
+    scaleUpdate,
+    /selectedEntryIDs\.(?:clear|delete)|selectedEntryIDs\s*=/,
+  );
   assert.doesNotMatch(scaleUpdate, /viewMode === "waterfall"/);
   assert.doesNotMatch(scaleUpdate, /applyFilters|loadLibrary|renderResults/);
   const scaleDimensions = sourceBetween(
@@ -356,6 +378,8 @@ test("lays out the document tree with readable secondary metrics", () => {
   );
   assert.match(script, /gallery-tree-(?:collapse|expand)-node/);
   assert.match(script, /toggle\.setAttribute\("aria-controls", children\.id\)/);
+  assert.match(script, /let childrenPopulated = false/);
+  assert.match(script, /if \(nextExpanded\) populateChildren\(\)/);
   assert.match(
     script,
     /node\.classList\.toggle\("is-expanded", nextExpanded\)/,

@@ -105,6 +105,79 @@ test("degrades inaccessible Reader capabilities without throwing", () => {
   assert.match(lease.error?.message ?? "", /_internalReader changed/);
 });
 
+test("does not claim a Reader whose owner window is unavailable", () => {
+  const reader = { type: "pdf" } as unknown as PdfReader;
+  const adapter = new ReaderHostAdapter({ _readers: [reader] });
+
+  assert.equal(adapter.isOwnedByWindow(reader, {} as Window), false);
+  assert.deepEqual(
+    adapter.probeExistingPdfReaderDocuments({} as Window).readers,
+    [],
+  );
+});
+
+test("does not restore a sidebar after the user switches views", () => {
+  const sidebarViews: string[] = [];
+  const internalReader = {
+    _state: { sidebarView: "outline" },
+    setSidebarView(view: string) {
+      sidebarViews.push(view);
+      this._state.sidebarView = view;
+    },
+  };
+  const reader = { _internalReader: internalReader } as unknown as PdfReader;
+  const lease = new ReaderHostAdapter().acquireSidebarLease(
+    reader,
+    "formulaforge",
+  );
+
+  assert.equal(lease.active, true);
+  internalReader.setSidebarView("annotations");
+  assert.equal(lease.release(), undefined);
+  assert.deepEqual(sidebarViews, ["formulaforge", "annotations"]);
+});
+
+test("does not restore a sidebar lease into a replaced Reader instance", () => {
+  const restored: string[] = [];
+  const original = {
+    _state: { sidebarView: "outline" },
+    setSidebarView(view: string) {
+      restored.push(view);
+      this._state.sidebarView = view;
+    },
+  };
+  const reader = { _internalReader: original } as unknown as PdfReader;
+  const lease = new ReaderHostAdapter().acquireSidebarLease(
+    reader,
+    "formulaforge",
+  );
+  (reader as unknown as { _internalReader: object })._internalReader = {
+    _state: { sidebarView: "annotations" },
+    setSidebarView() {},
+  };
+
+  assert.equal(lease.release(), undefined);
+  assert.deepEqual(restored, ["formulaforge"]);
+});
+
+test("allows toolbar unregistration to be retried after a host failure", () => {
+  let unregisterCalls = 0;
+  const registration = new ReaderHostAdapter({
+    _readers: [],
+    registerEventListener() {},
+    unregisterEventListener() {
+      unregisterCalls++;
+      if (unregisterCalls === 1) throw new Error("Reader temporarily busy");
+    },
+  }).registerToolbarListener(() => {}, "formula-forge@example.invalid");
+
+  assert.equal(registration.active, true);
+  assert.match(registration.dispose()?.message ?? "", /temporarily busy/);
+  assert.equal(registration.active, true);
+  assert.equal(registration.dispose(), undefined);
+  assert.equal(registration.active, false);
+});
+
 test("keeps all Zotero Reader private fields inside the host adapter", () => {
   const adapterPath = join("src", "platform", "zotero", "readerHostAdapter.ts");
   const privateField = new RegExp(

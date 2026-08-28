@@ -4,6 +4,7 @@ import {
   registerPrefsScripts,
 } from "./features/preferences/preferenceScript";
 import { FigureGalleryController } from "./features/gallery/figureGalleryController";
+import { subscribeGalleryFormulaChanges } from "./features/gallery/galleryFormulaChangeSubscription";
 import { FigureBatchController } from "./features/library/figureBatchController";
 import { FigureReaderController } from "./features/reader/figureReaderController";
 import { FormulaReviewController } from "./features/review/formulaReviewController";
@@ -35,13 +36,12 @@ import type {
   FormulaLatexBatchSummary,
 } from "./services/formula/formulaLatexCoordinator";
 import { initLocale } from "./utils/locale";
-import { getPref } from "./utils/prefs";
+import { getPref, setPref } from "./utils/prefs";
 
 const controllers = new Map<Window, FigureReaderController>();
 const galleryControllers = new Map<Window, FigureGalleryController>();
 const reviewControllers = new Map<Window, FormulaReviewController>();
 const reviewStatusSubscriptions = new Map<Window, () => void>();
-let formulaReviewLatexUnsubscribe: (() => void) | undefined;
 let services: HookServices | undefined;
 
 async function onStartup(): Promise<void> {
@@ -55,18 +55,11 @@ async function onStartup(): Promise<void> {
     galleryIndex,
     maintenance,
     providerConfiguration,
+    resultStore,
     reviewIndex,
   } = ensureServices();
-  formulaReviewLatexUnsubscribe?.();
-  formulaReviewLatexUnsubscribe = formulaLatex.subscribe((update) => {
-    void reviewIndex
-      .refreshEntry(update.libraryID, update.attachmentKey, update.result.id)
-      .catch((error) =>
-        Zotero.logError(
-          error instanceof Error ? error : new Error(String(error)),
-        ),
-      );
-  });
+  await resultStore.recoverPendingMigrations();
+  await reconcileAutomaticRecognitionCredential(providerConfiguration);
   addon.api.gallery = {
     copyImage: (entryID: string) => galleryExport.copyImage(entryID),
     copyLatex: (entryID: string) => galleryExport.copyLatex(entryID),
@@ -105,39 +98,13 @@ async function onStartup(): Promise<void> {
     saveImageAs: (entryID: string) => galleryExport.saveImageAs(entryID),
     subscribeFormulaLatex: (
       listener: (update: FigureGalleryFormulaUpdate) => void,
-    ) => {
-      const generations = new Map<string, number>();
-      let disposed = false;
-      const unsubscribe = formulaLatex.subscribe((update) => {
-        const entryID = `${update.libraryID}:${update.attachmentKey}:${update.result.id}`;
-        const generation = (generations.get(entryID) ?? 0) + 1;
-        generations.set(entryID, generation);
-        void galleryIndex
-          .loadEntry(update.libraryID, update.attachmentKey, update.result.id)
-          .then((entry) => {
-            if (
-              disposed ||
-              !entry ||
-              entry.kind !== "formula" ||
-              generations.get(entryID) !== generation
-            ) {
-              return;
-            }
-            listener({
-              entryID,
-              formulaHumanApproved: entry.formulaHumanApproved === true,
-              formulaStatus: entry.formulaStatus ?? "unrecognized",
-              ...(entry.latex === undefined ? {} : { latex: entry.latex }),
-            });
-          })
-          .catch((error) => Zotero.logError(error));
-      });
-      return () => {
-        disposed = true;
-        generations.clear();
-        unsubscribe();
-      };
-    },
+    ) =>
+      subscribeGalleryFormulaChanges(
+        resultStore,
+        galleryIndex,
+        listener,
+        (error) => Zotero.logError(error),
+      ),
   };
   addon.api.formulaReview = {
     copyCandidate: (
@@ -251,12 +218,18 @@ async function onMainWindowLoad(win: Window): Promise<void> {
   controller.start();
   reviewStatusSubscriptions.set(
     win,
-    reviewIndex.subscribeUpdates((entry) =>
-      controller.refreshFormulaReviewStatus(
-        entry.libraryID,
-        entry.attachmentKey,
-      ),
-    ),
+    reviewIndex.subscribeUpdates((event) => {
+      const source =
+        event.kind === "upsert"
+          ? event.entry
+          : parseFormulaReviewEventSource(event.entryID);
+      if (source) {
+        controller.refreshFormulaReviewStatus(
+          source.libraryID,
+          source.attachmentKey,
+        );
+      }
+    }),
   );
   const galleryController = new FigureGalleryController(win);
   galleryControllers.set(win, galleryController);
@@ -286,8 +259,6 @@ async function onMainWindowUnload(win: Window): Promise<void> {
 async function onShutdown(): Promise<void> {
   const initialized = services;
   initialized?.batchController.dispose();
-  formulaReviewLatexUnsubscribe?.();
-  formulaReviewLatexUnsubscribe = undefined;
   for (const unsubscribe of reviewStatusSubscriptions.values()) unsubscribe();
   reviewStatusSubscriptions.clear();
   for (const controller of [...controllers.values()].reverse()) {
@@ -305,6 +276,7 @@ async function onShutdown(): Promise<void> {
   delete addon.api.gallery;
   delete addon.api.formulaReview;
   initialized?.formulaLatex.dispose();
+  initialized?.reviewIndex.dispose();
   initialized?.layoutAnalyzer.dispose();
   services = undefined;
   ztoolkit.unregisterAll();
@@ -369,17 +341,20 @@ function ensureServices(): HookServices {
   const galleryIndex = new FigureGalleryIndex(resultStore);
   const galleryExport = new GalleryExportService(resultStore);
   const maintenance = new FigureResultMaintenanceService();
-  const reviewIndex = new FormulaReviewIndex(
-    resultStore,
-    undefined,
-    providerWorkflow,
-  );
   const layoutAnalyzer = new LayoutAnalyzer(resultStore);
   const formulaLatex = new FormulaLatexCoordinator(resultStore, {
     isAutoRecognitionEnabled: () =>
       isConfiguredAutoRecognitionEnabled(providerConfiguration),
     providerWorkflow,
+    resolveRecognitionProfileID: (requested) =>
+      requested ?? providerConfiguration.profiles.getActive()?.id,
   });
+  const reviewIndex = new FormulaReviewIndex(
+    resultStore,
+    undefined,
+    providerWorkflow,
+    formulaLatex,
+  );
   const batchController = new FigureBatchController(
     layoutAnalyzer,
     resultStore,
@@ -400,6 +375,14 @@ function ensureServices(): HookServices {
   return services;
 }
 
+function parseFormulaReviewEventSource(
+  entryID: string,
+): { attachmentKey: string; libraryID: number } | undefined {
+  const match = /^(\d+):([^:]+):/.exec(entryID);
+  if (!match) return undefined;
+  return { attachmentKey: match[2], libraryID: Number(match[1]) };
+}
+
 function isConfiguredAutoRecognitionEnabled(
   configuration: FormulaProviderConfiguration,
 ): boolean {
@@ -409,6 +392,22 @@ function isConfiguredAutoRecognitionEnabled(
     Boolean(active) &&
     configuration.profiles.getValidatedProfileID() === active?.id
   );
+}
+
+async function reconcileAutomaticRecognitionCredential(
+  configuration: FormulaProviderConfiguration,
+): Promise<void> {
+  if (getPref("autoRecognizeFormula") !== true) return;
+  const active = configuration.profiles.getActive();
+  if (
+    !active ||
+    configuration.profiles.getValidatedProfileID() !== active.id ||
+    (await configuration.credentials.getPersistence(active.credentialRef)) ===
+      undefined
+  ) {
+    configuration.profiles.setValidated(undefined);
+    setPref("autoRecognizeFormula", false);
+  }
 }
 
 async function waitForZotero(): Promise<void> {

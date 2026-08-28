@@ -1,6 +1,7 @@
 import * as assert from "node:assert/strict";
 import test from "node:test";
 import type { FormulaLatexPlatform } from "../src/platform/zotero/formulaLatex";
+import type { FormulaCase } from "../src/domain/formulaCases";
 import {
   FormulaLatexCoordinator,
   type FormulaLatexBatchProgress,
@@ -9,6 +10,7 @@ import { FormulaProviderError } from "../src/services/formula/providers/errors";
 import type {
   FormulaRecognitionInput,
   StoredFigureResult,
+  StoredFormulaDecisionResult,
 } from "../src/services/results/figureResultStore";
 import { OperationCancelledError } from "../src/utils/cancellation";
 
@@ -311,7 +313,12 @@ test("forced recognition overwrites cached LaTeX and publishes the update", asyn
   assert.equal((await coordinator.recognize(item, cached)).latex, "old");
   assert.equal(calls, 0);
   assert.equal(
-    (await coordinator.recognize(item, cached, { force: true })).latex,
+    (
+      await coordinator.recognize(item, cached, {
+        force: true,
+        operationNonce: "forced-cache-refresh",
+      })
+    ).latex,
     "new",
   );
   assert.equal(calls, 1);
@@ -345,7 +352,10 @@ test("uses candidate append with image and revision CAS when available", async (
     },
   );
 
-  const result = await coordinator.recognize(item, approved, { force: true });
+  const result = await coordinator.recognize(item, approved, {
+    force: true,
+    operationNonce: "independent-approved-candidate",
+  });
 
   assert.equal(result.latex, "approved-latex");
   assert.deepEqual(writes, [
@@ -404,7 +414,10 @@ test("does not overwrite a manual edit made during cloud recognition", async () 
     },
   });
 
-  const cloudUpdate = coordinator.recognize(item, current, { force: true });
+  const cloudUpdate = coordinator.recognize(item, current, {
+    force: true,
+    operationNonce: "manual-edit-race",
+  });
   await started;
   await coordinator.update(item, current.id, "manual");
   finishRecognition("cloud");
@@ -611,7 +624,10 @@ test("does not overwrite a manual edit made while forced recognition is queued",
   const firstRequest = coordinator.recognize(item, first);
   const secondRequest = coordinator.recognize(item, second);
   await waitFor(() => started.size === 2);
-  const queued = coordinator.recognize(item, target, { force: true });
+  const queued = coordinator.recognize(item, target, {
+    force: true,
+    operationNonce: "queued-force-race",
+  });
   await coordinator.update(item, target.id, "manual");
   blockers.get(1)!.resolve("first-latex");
 
@@ -641,6 +657,7 @@ test("cancels one shared recognition waiter without aborting the other", async (
         recognitionSignal = options?.signal;
         return await recognition.promise;
       },
+      resolveRecognitionProfileID: (requested) => requested ?? "active-profile",
     },
   );
 
@@ -648,6 +665,7 @@ test("cancels one shared recognition waiter without aborting the other", async (
   await waitFor(() => recognitionSignal !== undefined);
   const controller = new AbortController();
   const joined = coordinator.recognize(item, result, {
+    profileID: "active-profile",
     signal: controller.signal,
   });
   controller.abort();
@@ -656,6 +674,82 @@ test("cancels one shared recognition waiter without aborting the other", async (
   assert.equal(recognitionSignal?.aborted, false);
   recognition.resolve("shared-latex");
   assert.equal((await original).latex, "shared-latex");
+});
+
+test("uses an explicit nonce to keep intentional re-recognition independent", async () => {
+  const item = attachment(1, "FIRST");
+  const result = { ...formula("approved", 1), latex: "approved" };
+  const requests = [createDeferred<string>(), createDeferred<string>()];
+  let calls = 0;
+  const coordinator = new FormulaLatexCoordinator(
+    {
+      list: async () => [result],
+      listIndexedAttachmentKeys: async () => [],
+      readFormulaLatexState: async () => undefined,
+      readFormulaRecognitionInput: async () => ({
+        ...recognitionInput(result),
+        caseRevision: 4,
+      }),
+      updateFormulaLatex: async (_item, _id, latex) => ({ ...result, latex }),
+    },
+    {
+      getApiKey: () => "key",
+      platform: emptyPlatform(),
+      recognize: async () => requests[calls++].promise,
+    },
+  );
+
+  const first = coordinator.recognize(item, result, {
+    force: true,
+    operationNonce: "review-rerun-1",
+  });
+  const second = coordinator.recognize(item, result, {
+    force: true,
+    operationNonce: "review-rerun-2",
+  });
+  await waitFor(() => calls === 2);
+  requests[0].resolve("first");
+  requests[1].resolve("second");
+
+  assert.equal((await first).latex, "first");
+  assert.equal((await second).latex, "second");
+});
+
+test("does not coalesce requests after a provider profile changes in place", async () => {
+  const item = attachment(1, "FIRST");
+  const result = formula("profile-edit", 1);
+  const requests = [createDeferred<never>(), createDeferred<never>()];
+  let providerIdentity = "profile:adapter-a:model-a:formula-v1";
+  let calls = 0;
+  const coordinator = new FormulaLatexCoordinator(
+    {
+      list: async () => [result],
+      listIndexedAttachmentKeys: async () => [],
+      readFormulaLatexState: async () => undefined,
+      readFormulaRecognitionInput: async () => recognitionInput(result),
+      updateFormulaLatex: async () =>
+        assert.fail("provider workflow owns recognition writes"),
+    },
+    {
+      platform: emptyPlatform(),
+      providerWorkflow: {
+        getRecognitionRequestIdentity: () => providerIdentity,
+        recognizeInput: async () => requests[calls++].promise,
+      },
+      resolveRecognitionProfileID: () => "same-profile-id",
+    },
+  );
+
+  const first = coordinator.recognize(item, result);
+  await waitFor(() => calls === 1);
+  providerIdentity = "profile:adapter-a:model-b:formula-v1";
+  const second = coordinator.recognize(item, result);
+  await waitFor(() => calls === 2);
+
+  requests[0].resolve({ result: { ...result, latex: "first" } } as never);
+  requests[1].resolve({ result: { ...result, latex: "second" } } as never);
+  assert.equal((await first).latex, "first");
+  assert.equal((await second).latex, "second");
 });
 
 test("aborts recognition when its final waiter is cancelled", async () => {
@@ -697,6 +791,109 @@ test("aborts recognition when its final waiter is cancelled", async () => {
   assert.equal(recognitionSignal?.aborted, true);
 });
 
+test("starts a fresh request instead of joining an aborted active request", async () => {
+  const item = attachment(1, "FIRST");
+  const result = formula("cancel-rejoin", 1);
+  const requests = [createDeferred<string>(), createDeferred<string>()];
+  let calls = 0;
+  const coordinator = new FormulaLatexCoordinator(
+    {
+      list: async () => [result],
+      listIndexedAttachmentKeys: async () => [],
+      readFormulaLatexState: async () => undefined,
+      readFormulaRecognitionInput: async () => recognitionInput(result),
+      updateFormulaLatex: async (_item, _id, latex) => ({ ...result, latex }),
+    },
+    {
+      getApiKey: () => "key",
+      platform: emptyPlatform(),
+      recognize: async () => requests[calls++].promise,
+    },
+  );
+  const controller = new AbortController();
+  const cancelled = coordinator.recognize(item, result, {
+    signal: controller.signal,
+  });
+  await waitFor(() => calls === 1);
+  controller.abort();
+  await assert.rejects(cancelled, OperationCancelledError);
+
+  const retry = coordinator.recognize(item, result);
+  await waitFor(() => calls === 2);
+  requests[1].resolve("retry-latex");
+  assert.equal((await retry).latex, "retry-latex");
+  requests[0].resolve("cancelled-latex");
+});
+
+test("releases recognition permits and in-flight entries through 10 cancel-retry rounds", async () => {
+  const item = attachment(1, "FIRST");
+  const result = formula("cancel-retry", 1);
+  let calls = 0;
+  let recognitionSignal: AbortSignal | undefined;
+  const coordinator = new FormulaLatexCoordinator(
+    {
+      list: async () => [result],
+      listIndexedAttachmentKeys: async () => [],
+      readFormulaLatexState: async () => undefined,
+      readFormulaRecognitionInput: async () => recognitionInput(result),
+      updateFormulaLatex: async () =>
+        assert.fail("a cancelled retry persisted provider output"),
+    },
+    {
+      getApiKey: () => "key",
+      platform: emptyPlatform(),
+      recognize: async (_image, _key, options) => {
+        calls++;
+        recognitionSignal = options?.signal;
+        return await new Promise<string>((_resolve, reject) => {
+          const abort = () =>
+            reject(new DOMException("Request aborted", "AbortError"));
+          if (options?.signal?.aborted) abort();
+          else
+            options?.signal?.addEventListener("abort", abort, { once: true });
+        });
+      },
+    },
+  );
+  const diagnostics = coordinator as unknown as {
+    active: Map<string, unknown>;
+    permits: { activeCount: number; pendingCount: number };
+  };
+
+  for (let round = 0; round < 10; round++) {
+    recognitionSignal = undefined;
+    const controller = new AbortController();
+    const pending = coordinator.recognize(item, result, {
+      signal: controller.signal,
+    });
+    await waitFor(() => recognitionSignal !== undefined);
+    assert.equal(diagnostics.permits.activeCount, 1);
+
+    controller.abort();
+    await assert.rejects(pending, OperationCancelledError);
+    await waitFor(() => diagnostics.active.size === 0);
+
+    assert.equal(
+      diagnostics.permits.activeCount,
+      0,
+      `round ${round + 1} leaked a provider permit`,
+    );
+    assert.equal(
+      diagnostics.permits.pendingCount,
+      0,
+      `round ${round + 1} leaked a queued permit`,
+    );
+    assert.equal(
+      diagnostics.active.size,
+      0,
+      `round ${round + 1} leaked an in-flight recognition`,
+    );
+  }
+
+  assert.equal(calls, 10, "every explicit retry reached the provider once");
+  coordinator.dispose();
+});
+
 test("does not republish unchanged formula snapshots when recognition is disabled", async () => {
   const item = attachment(1, "FIRST");
   const empty = formula("empty", 1);
@@ -729,6 +926,160 @@ test("does not republish unchanged formula snapshots when recognition is disable
   await waitFor(() => listed);
 
   assert.deepEqual(published, []);
+});
+
+test("does not loop automatic recognition after a provider failure", async () => {
+  const item = attachment(1, "FIRST");
+  const empty = formula("auto-failure", 1);
+  const errors: Error[] = [];
+  let calls = 0;
+  const coordinator = new FormulaLatexCoordinator(
+    {
+      list: async () => [empty],
+      listIndexedAttachmentKeys: async () => [],
+      readFormulaLatexState: async () => undefined,
+      readFormulaRecognitionInput: async () => recognitionInput(empty),
+      updateFormulaLatex: async () =>
+        assert.fail("failed provider output must not be saved"),
+    },
+    {
+      isAutoRecognitionEnabled: () => true,
+      platform: { ...emptyPlatform(), logError: (error) => errors.push(error) },
+      recognize: async () => {
+        calls++;
+        throw new Error("provider unavailable");
+      },
+    },
+  );
+
+  coordinator.recognizeAttachment(item);
+  await waitFor(() => errors.length === 1);
+  coordinator.recognizeAttachment(item);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  assert.equal(calls, 1);
+  assert.equal(errors.length, 1);
+});
+
+test("coalesces model review across two windows while cancelling waiters independently", async () => {
+  const item = attachment(1, "REVIEW");
+  const result = formula("review-result", 7);
+  const formulaCase: FormulaCase = {
+    candidates: [
+      {
+        createdAt: "2026-08-28T00:00:00.000Z",
+        id: "candidate-1",
+        imageIdentity: "sha256:review-image",
+        latex: "x^2",
+        normalizedHash: "fnv1a32-12345678",
+        source: "recognition",
+      },
+    ],
+    createdAt: "2026-08-28T00:00:00.000Z",
+    imageIdentity: "sha256:review-image",
+    resultId: result.id,
+    revision: 3,
+    reviews: [],
+    runs: [],
+    schemaVersion: 1,
+    selectedCandidateId: "candidate-1",
+    status: "provisional",
+    updatedAt: "2026-08-28T00:00:00.000Z",
+  };
+  const saved: StoredFormulaDecisionResult = {
+    formulaCase: {
+      ...formulaCase,
+      revision: 4,
+      status: "needs-human",
+    },
+    result: { ...result, latex: "x^2" },
+  };
+  const pending = createDeferred<StoredFormulaDecisionResult>();
+  let calls = 0;
+  let providerSignal: AbortSignal | undefined;
+  const coordinator = new FormulaLatexCoordinator(
+    {
+      list: async () => [],
+      listIndexedAttachmentKeys: async () => [],
+      readFormulaCase: async () => formulaCase,
+      readFormulaLatexState: async () => undefined,
+      readFormulaRecognitionInput: async () => undefined,
+      updateFormulaLatex: async () => undefined,
+    },
+    {
+      platform: emptyPlatform(),
+      providerWorkflow: {
+        getReviewRequestIdentity: (profileID) =>
+          JSON.stringify([
+            profileID,
+            "openai-compatible",
+            "review-model",
+            "review-v1",
+          ]),
+        recognizeInput: async () =>
+          assert.fail("model review must not use recognition"),
+        review: async (_item, request) => {
+          calls++;
+          providerSignal = request.signal;
+          if (calls === 1) return pending.promise;
+          return await new Promise<StoredFormulaDecisionResult>(
+            (_resolve, reject) => {
+              const abort = () =>
+                reject(new DOMException("Request aborted", "AbortError"));
+              if (request.signal?.aborted) abort();
+              else
+                request.signal?.addEventListener("abort", abort, {
+                  once: true,
+                });
+            },
+          );
+        },
+      },
+    },
+  );
+  const firstController = new AbortController();
+  const secondController = new AbortController();
+  const request = {
+    candidateID: "candidate-1",
+    expectedImageIdentity: formulaCase.imageIdentity,
+    expectedRevision: formulaCase.revision,
+    profileID: "review-profile",
+    resultID: result.id,
+  };
+
+  const firstWindow = coordinator.review(item, {
+    ...request,
+    signal: firstController.signal,
+  });
+  const secondWindow = coordinator.review(item, {
+    ...request,
+    signal: secondController.signal,
+  });
+  await waitFor(() => calls === 1);
+
+  firstController.abort();
+  await assert.rejects(firstWindow, OperationCancelledError);
+  assert.equal(providerSignal?.aborted, false);
+
+  pending.resolve(saved);
+  assert.equal(await secondWindow, saved);
+  assert.equal(calls, 1, "two open windows share one vendor review request");
+
+  const finalController = new AbortController();
+  const finalWaiter = coordinator.review(item, {
+    ...request,
+    signal: finalController.signal,
+  });
+  await waitFor(() => calls === 2);
+  finalController.abort();
+  await assert.rejects(finalWaiter, OperationCancelledError);
+  assert.equal(
+    providerSignal?.aborted,
+    true,
+    "the final waiter aborts the vendor call",
+  );
+  coordinator.dispose();
 });
 
 function attachment(libraryID: number, key: string): Zotero.Item {

@@ -108,16 +108,13 @@ test("probes only PDF readers owned by the target window", () => {
       document: foundDocument,
       reader,
     })),
-    [
-      { document, reader: readerWithoutWindow },
-      { document, reader: readerForOwner },
-    ],
+    [{ document, reader: readerForOwner }],
   );
 });
 
 test("contains inaccessible private Reader state inside the compatibility probe", () => {
   const ownerWindow = {} as Window;
-  const reader = { type: "pdf" };
+  const reader = { _window: ownerWindow, type: "pdf" };
   Object.defineProperty(reader, "_iframeWindow", {
     get() {
       throw new Error("private iframe changed");

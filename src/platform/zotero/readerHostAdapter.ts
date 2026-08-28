@@ -173,7 +173,7 @@ export class ReaderHostAdapter {
   ): boolean {
     try {
       const readerWindow = this.asReader(reader)._window;
-      return !readerWindow || readerWindow === ownerWindow;
+      return readerWindow === ownerWindow;
     } catch {
       return false;
     }
@@ -240,9 +240,9 @@ export class ReaderHostAdapter {
       },
       dispose() {
         if (!active) return undefined;
-        active = false;
         try {
           unregisterListener.call(api, "renderToolbar", handler);
+          active = false;
           return undefined;
         } catch (error) {
           return toError(error);
@@ -329,15 +329,18 @@ export class ReaderHostAdapter {
       );
     }
 
-    let restoreView = "annotations";
+    let restoreView: string;
     try {
       const currentView = internals?._state?.sidebarView;
       if (
-        typeof currentView === "string" &&
-        NATIVE_SIDEBAR_VIEWS.has(currentView)
+        typeof currentView !== "string" ||
+        !NATIVE_SIDEBAR_VIEWS.has(currentView)
       ) {
-        restoreView = currentView;
+        return inactiveSidebarLease(
+          new Error("Zotero Reader sidebar state is unavailable"),
+        );
       }
+      restoreView = currentView;
       sidebarSetter.call(internals, sidebarView);
     } catch (error) {
       return inactiveSidebarLease(error);
@@ -348,11 +351,21 @@ export class ReaderHostAdapter {
       get active() {
         return active;
       },
-      release() {
+      release: () => {
         if (!active) return undefined;
-        active = false;
         try {
+          if (this.asReader(reader)._internalReader !== internals) {
+            active = false;
+            return undefined;
+          }
+          // A different current view means the user (or another add-on)
+          // deliberately switched away while this lease was active.
+          if (internals?._state?.sidebarView !== sidebarView) {
+            active = false;
+            return undefined;
+          }
           sidebarSetter.call(internals, restoreView);
+          active = false;
           return undefined;
         } catch (error) {
           return toError(error);
@@ -403,9 +416,10 @@ export class ReaderHostAdapter {
 
   private canControlSidebar(reader: PdfReader): boolean {
     try {
-      return (
-        typeof this.asReader(reader)._internalReader?.setSidebarView ===
-        "function"
+      const internals = this.asReader(reader)._internalReader;
+      return Boolean(
+        typeof internals?.setSidebarView === "function" &&
+        typeof internals._state?.sidebarView === "string",
       );
     } catch {
       return false;

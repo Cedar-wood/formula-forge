@@ -1,10 +1,13 @@
 import {
+  isFormulaReviewEqualGenerationConflict,
   isFormulaReviewQueueStatus,
   normalizeFormulaPaperReference,
+  shouldApplyFormulaReviewUpdate,
   type FormulaReviewCandidateView,
   type FormulaReviewImage,
   type FormulaReviewQueueEntry,
   type FormulaReviewSnapshot,
+  type FormulaReviewUpdateEvent,
   type RejectFormulaReviewRequest,
   type RequestFormulaModelReview,
   type RequestFormulaRecognition,
@@ -20,6 +23,7 @@ import {
 import { bytesToDataURL } from "../../utils/dataURL";
 import { resolveAttachmentTitle } from "../../utils/attachmentTitle";
 import type {
+  FigureResultCommitEvent,
   FormulaRecognitionInput,
   StoredFigureResult,
   StoredFormulaCandidateAppendResult,
@@ -27,10 +31,8 @@ import type {
   StoredFormulaDecisionResult,
 } from "../results/figureResultStore";
 import { FigureResultStore } from "../results/figureResultStore";
-import type {
-  FormulaProviderWorkflow,
-  ProviderRecognitionResult,
-} from "./formulaProviderWorkflow";
+import type { FormulaLatexCoordinator } from "./formulaLatexCoordinator";
+import type { FormulaProviderWorkflow } from "./formulaProviderWorkflow";
 
 const ATTACHMENT_LOAD_CONCURRENCY = 4;
 
@@ -62,6 +64,9 @@ export interface FormulaReviewStore {
     resultID: string,
     input: Parameters<FigureResultStore["rejectFormulaCandidate"]>[2],
   ): Promise<StoredFormulaDecisionResult | undefined>;
+  subscribeCommits?(
+    listener: (event: FigureResultCommitEvent) => void,
+  ): () => void;
 }
 
 interface FormulaReviewSource {
@@ -76,47 +81,153 @@ type ReviewProviderWorkflow = Pick<
   "recognize" | "review"
 >;
 
+type ReviewRecognitionCoordinator = Pick<
+  FormulaLatexCoordinator,
+  "recognize" | "review"
+>;
+
+interface OwnedReviewMutationState {
+  commitSequence: number;
+  depth: number;
+  observedCommitSequence: number;
+}
+
+interface LoadedFormulaReviewAttachment {
+  entries: Array<{
+    entry: FormulaReviewQueueEntry;
+    source: FormulaReviewSource;
+  }>;
+  status: "loaded";
+}
+
+interface FailedFormulaReviewAttachment {
+  error: Error;
+  status: "failed";
+}
+
+type FormulaReviewAttachmentLoad =
+  | FailedFormulaReviewAttachment
+  | LoadedFormulaReviewAttachment;
+
+export class FormulaReviewLoadError extends Error {
+  public readonly sourceGeneration: number;
+
+  constructor(sourceGeneration: number, cause: unknown) {
+    super(toError(cause).message);
+    this.name = "FormulaReviewLoadError";
+    this.sourceGeneration = sourceGeneration;
+  }
+}
+
 export class FormulaReviewIndex {
-  private readonly externalRefreshGenerations = new Map<string, number>();
+  private readonly entries = new Map<string, FormulaReviewQueueEntry>();
   private readonly focusListeners = new Set<(entryID: string) => void>();
+  private sourceGeneration = 0;
   private requestedEntryID?: string;
   private sources = new Map<string, FormulaReviewSource>();
+  private readonly tombstones = new Map<string, number>();
+  private readonly targetedRefreshes = new Set<string>();
+  private readonly ownedMutations = new Map<string, OwnedReviewMutationState>();
   private readonly updateListeners = new Set<
-    (entry: FormulaReviewQueueEntry) => void
+    (event: FormulaReviewUpdateEvent) => void
   >();
+  private readonly unsubscribeCommits?: () => void;
 
   constructor(
     private readonly resultStore: FormulaReviewStore = new FigureResultStore(),
     private readonly platform: FormulaReviewPlatform = createZoteroFormulaReviewPlatform(),
     private readonly providerWorkflow?: ReviewProviderWorkflow,
-  ) {}
+    private readonly recognitionCoordinator?: ReviewRecognitionCoordinator,
+  ) {
+    this.unsubscribeCommits = this.resultStore.subscribeCommits?.((event) => {
+      const key = getAttachmentMutationKey(
+        event.libraryID,
+        event.attachmentKey,
+      );
+      const owned = this.ownedMutations.get(key);
+      if (owned) {
+        owned.commitSequence++;
+        return;
+      }
+      this.scheduleAttachmentRefresh(event.libraryID, event.attachmentKey);
+    });
+  }
+
+  public dispose(): void {
+    this.unsubscribeCommits?.();
+    this.focusListeners.clear();
+    this.updateListeners.clear();
+  }
 
   public async loadQueue(): Promise<FormulaReviewSnapshot> {
-    const libraries = this.platform
-      .listLibraries()
-      .sort((first, second) => first.name.localeCompare(second.name));
-    const nextSources = new Map<string, FormulaReviewSource>();
-    const entries: FormulaReviewQueueEntry[] = [];
-    for (const library of libraries) {
-      const attachmentKeys = await this.resultStore.listIndexedAttachmentKeys(
-        library.id,
-      );
-      const batches = await mapConcurrent(
-        attachmentKeys,
-        ATTACHMENT_LOAD_CONCURRENCY,
-        (attachmentKey) =>
-          this.loadAttachment(
+    const generation = this.nextGeneration();
+    try {
+      const libraries = this.platform
+        .listLibraries()
+        .sort((first, second) => first.name.localeCompare(second.name));
+      const visibleLibraryIDs = new Set(libraries.map(({ id }) => id));
+      for (const entry of [...this.entries.values()]) {
+        if (!visibleLibraryIDs.has(entry.libraryID)) {
+          this.applyUpdate({
+            entryID: entry.id,
+            generation,
+            kind: "delete",
+          });
+        }
+      }
+
+      for (const library of libraries) {
+        let attachmentKeys: string[];
+        try {
+          attachmentKeys = await this.resultStore.listIndexedAttachmentKeys(
             library.id,
-            library.name,
-            attachmentKey,
-            nextSources,
-          ),
-      );
-      entries.push(...batches.flat());
+          );
+        } catch (error) {
+          // A failed directory read is not evidence that its cases were deleted.
+          this.platform.logError(toError(error));
+          continue;
+        }
+        const indexed = new Set(attachmentKeys);
+        for (const entry of [...this.entries.values()]) {
+          if (
+            entry.libraryID === library.id &&
+            !indexed.has(entry.attachmentKey)
+          ) {
+            this.applyUpdate({
+              entryID: entry.id,
+              generation,
+              kind: "delete",
+            });
+          }
+        }
+        const batches = await mapConcurrent(
+          attachmentKeys,
+          ATTACHMENT_LOAD_CONCURRENCY,
+          (attachmentKey) =>
+            this.loadAttachment(
+              library.id,
+              library.name,
+              attachmentKey,
+              generation,
+            ),
+        );
+        for (const [index, loaded] of batches.entries()) {
+          if (loaded.status === "failed") {
+            this.platform.logError(loaded.error);
+            continue;
+          }
+          this.reconcileAttachment(
+            library.id,
+            attachmentKeys[index],
+            generation,
+            loaded.entries,
+          );
+        }
+      }
+      return this.createSnapshot(generation);
+    } catch (error) {
+      throw new FormulaReviewLoadError(generation, error);
     }
-    entries.sort(compareReviewEntries);
-    this.sources = nextSources;
-    return { entries, loadedAt: new Date().toISOString() };
   }
 
   public async refreshEntry(
@@ -125,27 +236,33 @@ export class FormulaReviewIndex {
     resultID: string,
   ): Promise<FormulaReviewQueueEntry | undefined> {
     const entryID = `${libraryID}:${attachmentKey}:${resultID}`;
-    const generation = (this.externalRefreshGenerations.get(entryID) ?? 0) + 1;
-    this.externalRefreshGenerations.set(entryID, generation);
+    await this.refreshAttachment(libraryID, attachmentKey);
+    return this.entries.get(entryID);
+  }
+
+  public async refreshAttachment(
+    libraryID: number,
+    attachmentKey: string,
+  ): Promise<void> {
+    const generation = this.nextGeneration();
     const libraryName =
       this.platform.listLibraries().find(({ id }) => id === libraryID)?.name ??
       String(libraryID);
-    const refreshedSources = new Map<string, FormulaReviewSource>();
-    const entries = await this.loadAttachment(
+    const loaded = await this.loadAttachment(
       libraryID,
       libraryName,
       attachmentKey,
-      refreshedSources,
+      generation,
     );
-    if (this.externalRefreshGenerations.get(entryID) !== generation) {
-      return undefined;
+    if (loaded.status === "failed") {
+      throw new FormulaReviewLoadError(generation, loaded.error);
     }
-    const entry = entries.find(({ id }) => id === entryID);
-    const source = refreshedSources.get(entryID);
-    if (!entry || !source) return undefined;
-    this.sources.set(entryID, source);
-    for (const listener of this.updateListeners) listener(entry);
-    return entry;
+    this.reconcileAttachment(
+      libraryID,
+      attachmentKey,
+      generation,
+      loaded.entries,
+    );
   }
 
   public async readImage(entryID: string): Promise<FormulaReviewImage> {
@@ -184,22 +301,76 @@ export class FormulaReviewIndex {
     request: SaveAndApproveFormulaReviewRequest,
   ): Promise<FormulaReviewQueueEntry> {
     const source = this.requireSource(request.entryID);
-    let formulaCase = await this.requireCurrentCase(source, request);
-    const originalCandidate = formulaCase.candidates.find(
-      ({ id }) => id === request.candidateID,
-    );
-    if (
-      !originalCandidate ||
-      originalCandidate.imageIdentity !== formulaCase.imageIdentity
-    ) {
-      throw new Error("Formula review candidate is unavailable or stale");
-    }
-    const latex = request.latex.trim();
-    if (!latex) throw new Error("Formula LaTeX is empty");
+    return this.withOwnedMutation(source, async () => {
+      let formulaCase = await this.requireCurrentCase(source, request);
+      const originalCandidate = formulaCase.candidates.find(
+        ({ id }) => id === request.candidateID,
+      );
+      if (
+        !originalCandidate ||
+        originalCandidate.imageIdentity !== formulaCase.imageIdentity
+      ) {
+        throw new Error("Formula review candidate is unavailable or stale");
+      }
+      const latex = request.latex.trim();
+      if (!latex) throw new Error("Formula LaTeX is empty");
 
-    let candidateID = originalCandidate.id;
-    let result = source.result;
-    if (latex !== originalCandidate.latex) {
+      let candidateID = originalCandidate.id;
+      if (latex !== originalCandidate.latex) {
+        const appended = await this.resultStore.appendFormulaCandidate(
+          source.attachment,
+          source.result.id,
+          {
+            expectedImageIdentity: request.expectedImageIdentity,
+            expectedRevision: request.expectedRevision,
+            latex,
+            source: "human-edit",
+            supersedesCandidateId: originalCandidate.id,
+          },
+        );
+        if (!appended) throw new Error("Formula result no longer exists");
+        candidateID = appended.candidate.id;
+        formulaCase = appended.formulaCase;
+      }
+
+      const decision = await this.resultStore.approveFormulaCandidate(
+        source.attachment,
+        source.result.id,
+        {
+          candidateId: candidateID,
+          expectedImageIdentity: request.expectedImageIdentity,
+          expectedRevision: formulaCase.revision,
+        },
+      );
+      if (!decision) throw new Error("Formula result no longer exists");
+      return this.refreshCommittedEntry(request.entryID, source);
+    });
+  }
+
+  public async saveDraft(
+    request: SaveFormulaReviewDraftRequest,
+  ): Promise<FormulaReviewQueueEntry> {
+    const source = this.requireSource(request.entryID);
+    return this.withOwnedMutation(source, async () => {
+      const formulaCase = await this.requireCurrentCase(source, request);
+      const originalCandidate = formulaCase.candidates.find(
+        ({ id }) => id === request.candidateID,
+      );
+      if (
+        !originalCandidate ||
+        originalCandidate.imageIdentity !== formulaCase.imageIdentity
+      ) {
+        throw new Error("Formula review candidate is unavailable or stale");
+      }
+      const latex = request.latex.trim();
+      if (!latex) throw new Error("Formula LaTeX is empty");
+      if (latex === originalCandidate.latex) {
+        const current = { ...source, formulaCase };
+        this.sources.set(request.entryID, current);
+        const entry = this.entries.get(request.entryID);
+        if (!entry) throw new Error("Formula result no longer exists");
+        return entry;
+      }
       const appended = await this.resultStore.appendFormulaCandidate(
         source.attachment,
         source.result.id,
@@ -212,87 +383,29 @@ export class FormulaReviewIndex {
         },
       );
       if (!appended) throw new Error("Formula result no longer exists");
-      candidateID = appended.candidate.id;
-      formulaCase = appended.formulaCase;
-      result = appended.result;
-    }
-
-    const decision = await this.resultStore.approveFormulaCandidate(
-      source.attachment,
-      source.result.id,
-      {
-        candidateId: candidateID,
-        expectedImageIdentity: request.expectedImageIdentity,
-        expectedRevision: formulaCase.revision,
-      },
-    );
-    if (!decision) throw new Error("Formula result no longer exists");
-    return this.commitDecision(request.entryID, source, decision, result);
-  }
-
-  public async saveDraft(
-    request: SaveFormulaReviewDraftRequest,
-  ): Promise<FormulaReviewQueueEntry> {
-    const source = this.requireSource(request.entryID);
-    const formulaCase = await this.requireCurrentCase(source, request);
-    const originalCandidate = formulaCase.candidates.find(
-      ({ id }) => id === request.candidateID,
-    );
-    if (
-      !originalCandidate ||
-      originalCandidate.imageIdentity !== formulaCase.imageIdentity
-    ) {
-      throw new Error("Formula review candidate is unavailable or stale");
-    }
-    const latex = request.latex.trim();
-    if (!latex) throw new Error("Formula LaTeX is empty");
-    if (latex === originalCandidate.latex) {
-      const current = { ...source, formulaCase };
-      this.sources.set(request.entryID, current);
-      return this.createEntry(request.entryID, current);
-    }
-    const appended = await this.resultStore.appendFormulaCandidate(
-      source.attachment,
-      source.result.id,
-      {
-        expectedImageIdentity: request.expectedImageIdentity,
-        expectedRevision: request.expectedRevision,
-        latex,
-        source: "human-edit",
-        supersedesCandidateId: originalCandidate.id,
-      },
-    );
-    if (!appended) throw new Error("Formula result no longer exists");
-    return this.commitDecision(
-      request.entryID,
-      source,
-      appended,
-      appended.result,
-    );
+      return this.refreshCommittedEntry(request.entryID, source);
+    });
   }
 
   public async reject(
     request: RejectFormulaReviewRequest,
   ): Promise<FormulaReviewQueueEntry> {
     const source = this.requireSource(request.entryID);
-    await this.requireCurrentCase(source, request);
-    const decision = await this.resultStore.rejectFormulaCandidate(
-      source.attachment,
-      source.result.id,
-      {
-        candidateId: request.candidateID,
-        expectedImageIdentity: request.expectedImageIdentity,
-        expectedRevision: request.expectedRevision,
-        ...(request.reason?.trim() ? { reason: request.reason.trim() } : {}),
-      },
-    );
-    if (!decision) throw new Error("Formula result no longer exists");
-    return this.commitDecision(
-      request.entryID,
-      source,
-      decision,
-      decision.result,
-    );
+    return this.withOwnedMutation(source, async () => {
+      await this.requireCurrentCase(source, request);
+      const decision = await this.resultStore.rejectFormulaCandidate(
+        source.attachment,
+        source.result.id,
+        {
+          candidateId: request.candidateID,
+          expectedImageIdentity: request.expectedImageIdentity,
+          expectedRevision: request.expectedRevision,
+          ...(request.reason?.trim() ? { reason: request.reason.trim() } : {}),
+        },
+      );
+      if (!decision) throw new Error("Formula result no longer exists");
+      return this.refreshCommittedEntry(request.entryID, source);
+    });
   }
 
   public async openSource(entryID: string): Promise<void> {
@@ -307,50 +420,78 @@ export class FormulaReviewIndex {
   public async requestIndependentRecognition(
     request: RequestFormulaRecognition,
   ): Promise<FormulaReviewQueueEntry> {
-    const workflow = this.requireProviderWorkflow();
     const source = this.requireSource(request.entryID);
-    if (source.formulaCase.status === "unrecognized") {
-      const input = await this.resultStore.readFormulaRecognitionInput(
-        source.attachment,
-        source.result.id,
-      );
-      if (!input) throw new Error("Formula result no longer exists");
-      if (input.imageIdentity !== request.expectedImageIdentity) {
-        throw new Error("Formula image changed during review");
+    return this.withOwnedMutation(source, async () => {
+      const force = source.formulaCase.status !== "unrecognized";
+      if (force && !request.operationNonce?.trim()) {
+        throw new Error("Formula re-recognition requires an operation nonce");
       }
-      if (input.caseRevision !== undefined) {
-        throw new Error("Formula case changed during review");
+      if (source.formulaCase.status === "unrecognized") {
+        const input = await this.resultStore.readFormulaRecognitionInput(
+          source.attachment,
+          source.result.id,
+        );
+        if (!input) throw new Error("Formula result no longer exists");
+        if (input.imageIdentity !== request.expectedImageIdentity) {
+          throw new Error("Formula image changed during review");
+        }
+        if (input.caseRevision !== undefined) {
+          throw new Error("Formula case changed during review");
+        }
+      } else {
+        await this.requireCurrentCase(source, request);
       }
-    } else {
-      await this.requireCurrentCase(source, request);
-    }
-    const recognized = await workflow.recognize(
-      source.attachment,
-      source.result.id,
-      {
+      if (this.recognitionCoordinator) {
+        await this.recognitionCoordinator.recognize(
+          source.attachment,
+          source.result,
+          {
+            force,
+            ...(request.operationNonce
+              ? { operationNonce: request.operationNonce }
+              : {}),
+            ...(request.profileID ? { profileID: request.profileID } : {}),
+          },
+        );
+        return this.refreshCommittedEntry(request.entryID, source);
+      }
+      const workflow = this.requireProviderWorkflow();
+      await workflow.recognize(source.attachment, source.result.id, {
         ...(source.formulaCase.status === "unrecognized"
           ? {}
           : { expectedRevision: request.expectedRevision }),
         ...(request.profileID ? { profileID: request.profileID } : {}),
-      },
-    );
-    return this.commitProviderResult(request.entryID, source, recognized);
+      });
+      return this.refreshCommittedEntry(request.entryID, source);
+    });
   }
 
   public async requestModelReview(
     request: RequestFormulaModelReview,
   ): Promise<FormulaReviewQueueEntry> {
-    const workflow = this.requireProviderWorkflow();
     const source = this.requireSource(request.entryID);
-    await this.requireCurrentCase(source, request);
-    const reviewed = await workflow.review(source.attachment, {
-      candidateID: request.candidateID,
-      expectedImageIdentity: request.expectedImageIdentity,
-      expectedRevision: request.expectedRevision,
-      ...(request.profileID ? { profileID: request.profileID } : {}),
-      resultID: source.result.id,
+    return this.withOwnedMutation(source, async () => {
+      await this.requireCurrentCase(source, request);
+      const reviewRequest = {
+        candidateID: request.candidateID,
+        expectedImageIdentity: request.expectedImageIdentity,
+        expectedRevision: request.expectedRevision,
+        ...(request.profileID ? { profileID: request.profileID } : {}),
+        resultID: source.result.id,
+      };
+      if (this.recognitionCoordinator) {
+        await this.recognitionCoordinator.review(
+          source.attachment,
+          reviewRequest,
+        );
+      } else {
+        await this.requireProviderWorkflow().review(
+          source.attachment,
+          reviewRequest,
+        );
+      }
+      return this.refreshCommittedEntry(request.entryID, source);
     });
-    return this.commitProviderResult(request.entryID, source, reviewed);
   }
 
   public getRequestedEntryID(): string | undefined {
@@ -370,7 +511,7 @@ export class FormulaReviewIndex {
   }
 
   public subscribeUpdates(
-    listener: (entry: FormulaReviewQueueEntry) => void,
+    listener: (event: FormulaReviewUpdateEvent) => void,
   ): () => void {
     this.updateListeners.add(listener);
     return () => this.updateListeners.delete(listener);
@@ -380,30 +521,137 @@ export class FormulaReviewIndex {
     libraryID: number,
     libraryName: string,
     attachmentKey: string,
-    sources: Map<string, FormulaReviewSource>,
-  ): Promise<FormulaReviewQueueEntry[]> {
+    generation: number,
+  ): Promise<FormulaReviewAttachmentLoad> {
     try {
       const attachment = await this.platform.getAttachment(
         libraryID,
         attachmentKey,
       );
-      if (!attachment || !attachment.isPDFAttachment()) return [];
+      if (!attachment || !attachment.isPDFAttachment()) {
+        return { entries: [], status: "loaded" };
+      }
       const records = await this.resultStore.listFormulaCases(attachment);
-      const entries: FormulaReviewQueueEntry[] = [];
+      const entries: LoadedFormulaReviewAttachment["entries"] = [];
       for (const { formulaCase, result } of records) {
         if (!isFormulaReviewQueueStatus(formulaCase.status)) {
           continue;
         }
         const entryID = `${libraryID}:${attachment.key}:${result.id}`;
         const source = { attachment, formulaCase, libraryName, result };
-        sources.set(entryID, source);
-        entries.push(this.createEntry(entryID, source));
+        entries.push({
+          entry: this.createEntry(entryID, source, generation),
+          source,
+        });
       }
-      return entries;
+      return { entries, status: "loaded" };
     } catch (error) {
-      this.platform.logError(toError(error));
-      return [];
+      return { error: toError(error), status: "failed" };
     }
+  }
+
+  private reconcileAttachment(
+    libraryID: number,
+    attachmentKey: string,
+    generation: number,
+    loaded: LoadedFormulaReviewAttachment["entries"],
+  ): void {
+    const incomingIDs = new Set(loaded.map(({ entry }) => entry.id));
+    for (const { entry, source } of loaded) {
+      this.applyUpdate(
+        { entry, entryID: entry.id, generation, kind: "upsert" },
+        source,
+      );
+    }
+    for (const current of [...this.entries.values()]) {
+      if (
+        current.libraryID === libraryID &&
+        current.attachmentKey === attachmentKey &&
+        !incomingIDs.has(current.id)
+      ) {
+        this.applyUpdate({
+          entryID: current.id,
+          generation,
+          kind: "delete",
+        });
+      }
+    }
+  }
+
+  private applyUpdate(
+    event: FormulaReviewUpdateEvent,
+    source?: FormulaReviewSource,
+  ): boolean {
+    const current = this.entries.get(event.entryID);
+    const tombstoneGeneration = this.tombstones.get(event.entryID);
+    if (!shouldApplyFormulaReviewUpdate(current, tombstoneGeneration, event)) {
+      if (
+        isFormulaReviewEqualGenerationConflict(
+          current,
+          tombstoneGeneration,
+          event,
+        )
+      ) {
+        this.scheduleTargetedRefresh(event.entryID);
+      }
+      return false;
+    }
+    if (event.kind === "upsert") {
+      this.entries.set(event.entryID, event.entry);
+      if (source) this.sources.set(event.entryID, source);
+      if (
+        tombstoneGeneration !== undefined &&
+        event.generation > tombstoneGeneration
+      ) {
+        this.tombstones.delete(event.entryID);
+      }
+    } else {
+      this.entries.delete(event.entryID);
+      this.sources.delete(event.entryID);
+      this.tombstones.set(event.entryID, event.generation);
+    }
+    for (const listener of this.updateListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        this.platform.logError(toError(error));
+      }
+    }
+    return true;
+  }
+
+  private scheduleTargetedRefresh(entryID: string): void {
+    if (this.targetedRefreshes.has(entryID)) return;
+    const match = /^(\d+):([^:]+):(.+)$/.exec(entryID);
+    if (!match) {
+      this.platform.logError(
+        new Error(`Invalid Formula Review entry ID: ${entryID}`),
+      );
+      return;
+    }
+    this.targetedRefreshes.add(entryID);
+    void this.refreshEntry(Number(match[1]), match[2], match[3])
+      .catch((error) => this.platform.logError(toError(error)))
+      .finally(() => this.targetedRefreshes.delete(entryID));
+  }
+
+  private createSnapshot(snapshotGeneration: number): FormulaReviewSnapshot {
+    return {
+      entries: [...this.entries.values()].sort(compareReviewEntries),
+      loadedAt: new Date().toISOString(),
+      snapshotGeneration,
+      tombstones: [...this.tombstones].map(([entryID, generation]) => ({
+        entryID,
+        generation,
+      })),
+    };
+  }
+
+  private nextGeneration(): number {
+    if (this.sourceGeneration >= Number.MAX_SAFE_INTEGER) {
+      throw new Error("Formula review source generation is exhausted");
+    }
+    return ++this.sourceGeneration;
   }
 
   private async requireCurrentCase(
@@ -427,34 +675,72 @@ export class FormulaReviewIndex {
     return formulaCase;
   }
 
-  private commitDecision(
+  private async refreshCommittedEntry(
     entryID: string,
-    previous: FormulaReviewSource,
-    decision: StoredFormulaDecisionResult,
-    fallbackResult: StoredFigureResult,
-  ): FormulaReviewQueueEntry {
-    const source: FormulaReviewSource = {
-      ...previous,
-      formulaCase: decision.formulaCase,
-      result: decision.result ?? fallbackResult,
-    };
-    this.sources.set(entryID, source);
-    const entry = this.createEntry(entryID, source);
-    for (const listener of this.updateListeners) listener(entry);
-    return entry;
+    source: FormulaReviewSource,
+  ): Promise<FormulaReviewQueueEntry> {
+    const mutationKey = getAttachmentMutationKey(
+      source.attachment.libraryID,
+      source.attachment.key,
+    );
+    const mutation = this.ownedMutations.get(mutationKey);
+    const observedCommitSequence = mutation?.commitSequence ?? 0;
+    const refreshed = await this.refreshEntry(
+      source.attachment.libraryID,
+      source.attachment.key,
+      source.result.id,
+    );
+    if (mutation && this.ownedMutations.get(mutationKey) === mutation) {
+      mutation.observedCommitSequence = Math.max(
+        mutation.observedCommitSequence,
+        observedCommitSequence,
+      );
+    }
+    if (!refreshed || refreshed.id !== entryID) {
+      throw new Error("Formula result no longer exists");
+    }
+    return refreshed;
   }
 
-  private commitProviderResult(
-    entryID: string,
-    previous: FormulaReviewSource,
-    result: StoredFormulaDecisionResult | ProviderRecognitionResult,
-  ): FormulaReviewQueueEntry {
-    return this.commitDecision(entryID, previous, result, result.result);
+  private async withOwnedMutation<Result>(
+    source: FormulaReviewSource,
+    operation: () => Promise<Result>,
+  ): Promise<Result> {
+    const libraryID = source.attachment.libraryID;
+    const attachmentKey = source.attachment.key;
+    const key = getAttachmentMutationKey(libraryID, attachmentKey);
+    let state = this.ownedMutations.get(key);
+    if (!state) {
+      state = { commitSequence: 0, depth: 0, observedCommitSequence: 0 };
+      this.ownedMutations.set(key, state);
+    }
+    state.depth++;
+    try {
+      return await operation();
+    } finally {
+      state.depth--;
+      if (state.depth === 0 && this.ownedMutations.get(key) === state) {
+        this.ownedMutations.delete(key);
+        if (state.commitSequence > state.observedCommitSequence) {
+          this.scheduleAttachmentRefresh(libraryID, attachmentKey);
+        }
+      }
+    }
+  }
+
+  private scheduleAttachmentRefresh(
+    libraryID: number,
+    attachmentKey: string,
+  ): void {
+    void this.refreshAttachment(libraryID, attachmentKey).catch((error) =>
+      this.platform.logError(toError(error)),
+    );
   }
 
   private createEntry(
     entryID: string,
     source: FormulaReviewSource,
+    sourceGeneration: number,
   ): FormulaReviewQueueEntry {
     const { attachment, formulaCase, libraryName, result } = source;
     if (!isFormulaReviewQueueStatus(formulaCase.status)) {
@@ -527,6 +813,7 @@ export class FormulaReviewIndex {
       ...(formulaCase.selectedCandidateId
         ? { selectedCandidateID: formulaCase.selectedCandidateId }
         : {}),
+      sourceGeneration,
       status: formulaCase.status,
       updatedAt: formulaCase.updatedAt,
     };
@@ -546,6 +833,13 @@ export class FormulaReviewIndex {
     }
     return this.providerWorkflow;
   }
+}
+
+function getAttachmentMutationKey(
+  libraryID: number,
+  attachmentKey: string,
+): string {
+  return `${libraryID}:${attachmentKey}`;
 }
 
 function getDocumentCreatorNames(item: Zotero.Item): string[] {

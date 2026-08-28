@@ -62,13 +62,35 @@ export interface FormulaReviewQueueEntry {
   revision: number;
   reviews: readonly FormulaReviewRecordView[];
   selectedCandidateID?: string;
+  /** Monotonic in-memory ordering token. It is never persisted to result data. */
+  sourceGeneration: number;
   status: FormulaReviewQueueStatus;
   updatedAt: string;
 }
 
+export interface FormulaReviewTombstone {
+  entryID: string;
+  generation: number;
+}
+
+export type FormulaReviewUpdateEvent =
+  | {
+      entry: FormulaReviewQueueEntry;
+      entryID: string;
+      generation: number;
+      kind: "upsert";
+    }
+  | {
+      entryID: string;
+      generation: number;
+      kind: "delete";
+    };
+
 export interface FormulaReviewSnapshot {
   entries: readonly FormulaReviewQueueEntry[];
   loadedAt: string;
+  snapshotGeneration: number;
+  tombstones: readonly FormulaReviewTombstone[];
 }
 
 export interface FormulaReviewPageGroup {
@@ -123,6 +145,8 @@ export interface RequestFormulaRecognition {
   entryID: string;
   expectedImageIdentity: string;
   expectedRevision: number;
+  /** Explicitly separates an intentional re-recognition from normal deduping. */
+  operationNonce?: string;
   profileID?: string;
 }
 
@@ -358,6 +382,46 @@ export function shouldWarnBeforeFormulaCopy(
   status: FormulaReviewQueueStatus,
 ): boolean {
   return status !== "approved";
+}
+
+export function shouldApplyFormulaReviewUpdate(
+  current: FormulaReviewQueueEntry | undefined,
+  tombstoneGeneration: number | undefined,
+  update: FormulaReviewUpdateEvent,
+): boolean {
+  if (update.kind === "upsert" && update.entry.id !== update.entryID) {
+    return false;
+  }
+  if (
+    update.kind === "upsert" &&
+    update.entry.sourceGeneration !== update.generation
+  ) {
+    return false;
+  }
+  if (tombstoneGeneration !== undefined) {
+    if (update.generation < tombstoneGeneration) return false;
+    if (update.generation === tombstoneGeneration) return false;
+  }
+  if (!current) return true;
+  if (update.generation <= current.sourceGeneration) return false;
+  return true;
+}
+
+export function isFormulaReviewEqualGenerationConflict(
+  current: FormulaReviewQueueEntry | undefined,
+  tombstoneGeneration: number | undefined,
+  update: FormulaReviewUpdateEvent,
+): boolean {
+  if (tombstoneGeneration === update.generation) {
+    return update.kind === "upsert";
+  }
+  if (!current || current.sourceGeneration !== update.generation) return false;
+  if (update.kind === "delete") return true;
+  return !(
+    current.imageIdentity === update.entry.imageIdentity &&
+    current.revision === update.entry.revision &&
+    current.updatedAt === update.entry.updatedAt
+  );
 }
 
 export function isFormulaReviewQueueStatus(

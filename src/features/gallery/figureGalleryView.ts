@@ -339,6 +339,7 @@ let libraryControlsDisabled = false;
 let providerProfileRequestID = 0;
 const selectedEntryIDs = new Set<string>();
 const expandedTreeNodeIDs = new Set<string>();
+let treeExpansionInitialized = false;
 let treeScope: GalleryTreeScope = { kind: "all" };
 let disposed = false;
 
@@ -376,6 +377,10 @@ function createLibraryLoader(
     buildFilterOptions: () => buildEntryFilterLabels(),
     commit: ({ entries, libraryID }, labels) => {
       revealNewDocumentsAfterRefresh(libraryID, entries);
+      if (committedLibraryID !== libraryID) {
+        expandedTreeNodeIDs.clear();
+        treeExpansionInitialized = false;
+      }
       committedLibraryID = libraryID;
       allEntries = entries;
       entriesByID = new Map(entries.map((entry) => [entry.id, entry]));
@@ -2029,14 +2034,11 @@ function renderDocumentTree(entries: readonly FigureGalleryEntry[]): void {
   }
   const restoreFocus = elements.documentTree.contains(document.activeElement);
   const documents = groupFigureGalleryEntriesByDocument(entries);
-  if (elements.documentTreeSearch.value.trim()) {
-    for (const documentEntry of documents) {
-      expandedTreeNodeIDs.add(treeDocumentNodeID(documentEntry.id));
-    }
-  } else if (!expandedTreeNodeIDs.size) {
+  if (!isDocumentTreeSearchActive() && !treeExpansionInitialized) {
     for (const document of documents.slice(0, 12)) {
       expandedTreeNodeIDs.add(treeDocumentNodeID(document.id));
     }
+    treeExpansionInitialized = true;
   }
   const fragment = document.createDocumentFragment();
   const all = document.createElement("button");
@@ -2074,19 +2076,22 @@ function createDocumentTreeNode(
       kind: "document",
     }),
     () => setTreeScope({ documentID: documentEntry.id, kind: "document" }),
-    { level: "document" },
+    {
+      level: "document",
+      populateChildren: (children) => {
+        for (const attachment of documentEntry.attachments) {
+          children.append(
+            createAttachmentTreeNode(
+              documentEntry.id,
+              documentEntry.documentTitle,
+              attachment,
+              documentEntry.attachments.length === 1,
+            ),
+          );
+        }
+      },
+    },
   );
-  const children = node.querySelector<HTMLElement>(".gallery-tree-children")!;
-  for (const attachment of documentEntry.attachments) {
-    children.append(
-      createAttachmentTreeNode(
-        documentEntry.id,
-        documentEntry.documentTitle,
-        attachment,
-        documentEntry.attachments.length === 1,
-      ),
-    );
-  }
   return node;
 }
 
@@ -2117,16 +2122,17 @@ function createAttachmentTreeNode(
       compactSingleAttachment: onlyAttachment,
       hideSummary: onlyAttachment,
       level: "attachment",
+      populateChildren: (children) => {
+        for (const page of attachment.pages) {
+          children.append(
+            createPageTreeNode(documentID, attachment.attachmentKey, page),
+          );
+        }
+      },
       typeLabel: "PDF",
     },
   );
   node.classList.toggle("is-only-attachment", onlyAttachment);
-  const children = node.querySelector<HTMLElement>(".gallery-tree-children")!;
-  for (const page of attachment.pages) {
-    children.append(
-      createPageTreeNode(documentID, attachment.attachmentKey, page),
-    );
-  }
   return node;
 }
 
@@ -2147,22 +2153,28 @@ function createPageTreeNode(
     page.entries,
     isTreeScopeCurrent(scope),
     () => setTreeScope(scope),
-    { compact: true, level: "page" },
+    {
+      compact: true,
+      level: "page",
+      populateChildren: (children) => {
+        for (const resultKind of ["figure", "table", "formula"] as const) {
+          const entries = page.entries.filter(
+            (entry) => entry.kind === resultKind,
+          );
+          if (!entries.length) continue;
+          children.append(
+            createResultKindTreeNode(
+              documentID,
+              attachmentKey,
+              page.pageIndex,
+              resultKind,
+              entries,
+            ),
+          );
+        }
+      },
+    },
   );
-  const children = node.querySelector<HTMLElement>(".gallery-tree-children")!;
-  for (const resultKind of ["figure", "table", "formula"] as const) {
-    const entries = page.entries.filter((entry) => entry.kind === resultKind);
-    if (!entries.length) continue;
-    children.append(
-      createResultKindTreeNode(
-        documentID,
-        attachmentKey,
-        page.pageIndex,
-        resultKind,
-        entries,
-      ),
-    );
-  }
   return node;
 }
 
@@ -2210,10 +2222,12 @@ function createExpandableTreeNode(
     compactSingleAttachment?: boolean;
     hideSummary?: boolean;
     level: "attachment" | "document" | "page";
+    populateChildren?: (children: HTMLElement) => void;
     typeLabel?: string;
   },
 ): HTMLElement {
-  const expanded = expandedTreeNodeIDs.has(nodeID);
+  const expanded =
+    isDocumentTreeSearchActive() || expandedTreeNodeIDs.has(nodeID);
   const node = document.createElement("div");
   node.className = `gallery-tree-node is-${options.level}`;
   node.classList.toggle("is-expanded", expanded);
@@ -2226,11 +2240,21 @@ function createExpandableTreeNode(
   const children = document.createElement("div");
   children.id = `gallery-tree-children-${nodeID}`;
   children.className = "gallery-tree-children";
+  let childrenPopulated = false;
+  const populateChildren = () => {
+    if (childrenPopulated) return;
+    childrenPopulated = true;
+    options.populateChildren?.(children);
+  };
+  if (expanded) populateChildren();
   toggle.setAttribute("aria-controls", children.id);
   toggle.addEventListener("click", () => {
-    const nextExpanded = !expandedTreeNodeIDs.has(nodeID);
-    if (nextExpanded) expandedTreeNodeIDs.add(nodeID);
-    else expandedTreeNodeIDs.delete(nodeID);
+    const nextExpanded = toggle.getAttribute("aria-expanded") !== "true";
+    if (!isDocumentTreeSearchActive()) {
+      if (nextExpanded) expandedTreeNodeIDs.add(nodeID);
+      else expandedTreeNodeIDs.delete(nodeID);
+    }
+    if (nextExpanded) populateChildren();
     node.classList.toggle("is-expanded", nextExpanded);
     toggle.setAttribute("aria-expanded", String(nextExpanded));
     setTreeToggleLabel(toggle, label, nextExpanded);
@@ -2247,6 +2271,10 @@ function createExpandableTreeNode(
     children,
   );
   return node;
+}
+
+function isDocumentTreeSearchActive(): boolean {
+  return elements.documentTreeSearch.value.trim().length > 0;
 }
 
 function setTreeToggleLabel(

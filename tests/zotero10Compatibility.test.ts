@@ -12,6 +12,9 @@ test("targets Zotero 10 in the install manifest", () => {
 });
 
 test("uses an identity independent from the upstream Zotero Figure add-on", () => {
+  assert.equal(packageDetails.name, "formula-forge");
+  assert.equal(packageDetails.private, true);
+  assert.equal(packageDetails.engines.node, ">=22");
   assert.match(packageDetails.version, /^0\.1\.0-beta\.\d+$/);
   assert.equal(readJson("package-lock.json").version, packageDetails.version);
   assert.deepEqual(

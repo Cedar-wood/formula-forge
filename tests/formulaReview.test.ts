@@ -12,9 +12,11 @@ import {
   getFormulaReviewPageKey,
   getFormulaReviewPageOrdinal,
   groupFormulaReviewQueue,
+  isFormulaReviewEqualGenerationConflict,
   normalizeFormulaPaperReference,
   searchFormulaReviewQueue,
   shouldShowFormulaReviewLibraryName,
+  shouldApplyFormulaReviewUpdate,
   shouldWarnBeforeFormulaCopy,
   type FormulaReviewQueueEntry,
 } from "../src/domain/formulaReview";
@@ -364,6 +366,75 @@ test("combines document range and search as an explicit intersection", () => {
   );
 });
 
+test("orders review updates by generation and validates equal-generation data", () => {
+  const current = {
+    ...entry("first", "provisional"),
+    revision: 2,
+    sourceGeneration: 7,
+    updatedAt: "2026-08-27T00:00:02.000Z",
+  };
+  const olderGeneration = {
+    ...current,
+    revision: 99,
+    sourceGeneration: 6,
+    updatedAt: "2026-08-27T00:00:03.000Z",
+  };
+  const newerRevision = { ...current, revision: 3 };
+  assert.equal(
+    shouldApplyFormulaReviewUpdate(current, undefined, {
+      entry: olderGeneration,
+      entryID: current.id,
+      generation: olderGeneration.sourceGeneration,
+      kind: "upsert",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldApplyFormulaReviewUpdate(current, 8, {
+      entry: { ...current, sourceGeneration: 8 },
+      entryID: current.id,
+      generation: 8,
+      kind: "upsert",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldApplyFormulaReviewUpdate(current, undefined, {
+      entryID: current.id,
+      generation: 7,
+      kind: "delete",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldApplyFormulaReviewUpdate(current, undefined, {
+      entry: { ...current, sourceGeneration: 8 },
+      entryID: current.id,
+      generation: 8,
+      kind: "upsert",
+    }),
+    true,
+  );
+  assert.equal(
+    isFormulaReviewEqualGenerationConflict(current, undefined, {
+      entry: { ...current },
+      entryID: current.id,
+      generation: 7,
+      kind: "upsert",
+    }),
+    false,
+  );
+  assert.equal(
+    isFormulaReviewEqualGenerationConflict(current, undefined, {
+      entry: newerRevision,
+      entryID: current.id,
+      generation: 7,
+      kind: "upsert",
+    }),
+    true,
+  );
+});
+
 function entry(
   id: string,
   status: FormulaReviewQueueEntry["status"],
@@ -385,6 +456,7 @@ function entry(
     resultID: id,
     revision: 1,
     reviews: [],
+    sourceGeneration: 1,
     status,
     updatedAt: "2026-08-27T00:00:00.000Z",
   };

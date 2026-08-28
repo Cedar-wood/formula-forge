@@ -226,15 +226,19 @@ export class FigureSidebarPanel {
   private openPanelFromTab(event: MouseEvent): void {
     event.preventDefault();
     event.stopImmediatePropagation();
-    this.active = true;
+    if (!this.readerCapabilities.sidebar) return;
     if (!this.sidebarLease?.active) {
       const lease = this.readerHost.acquireSidebarLease(
         this.options.reader,
         "formulaforge",
       );
       if (lease.active) this.sidebarLease = lease;
-      else if (lease.error) Zotero.logError(lease.error);
+      else {
+        if (lease.error) Zotero.logError(lease.error);
+        return;
+      }
     }
+    this.active = true;
     this.reconcile();
   }
 
@@ -443,6 +447,15 @@ export class FigureSidebarPanel {
     if (!this.tab || !this.tab.isConnected) {
       this.tab = this.createTab(this.document);
       this.tab.addEventListener("click", this.handleOwnTabClick, true);
+    }
+    this.tab.disabled = !this.readerCapabilities.sidebar;
+    this.tab.setAttribute(
+      "aria-disabled",
+      String(!this.readerCapabilities.sidebar),
+    );
+    if (this.active && this.tab.disabled) {
+      this.releaseSidebarLease();
+      this.active = false;
     }
     if (!this.tablist.contains(this.tab)) {
       const outline = this.tablist.querySelector("#viewOutline");
@@ -780,7 +793,9 @@ export class FigureSidebarPanel {
         "sidebar-sync-annotations",
         "annotation",
         () => this.options.onSyncAnnotations(),
-        results.length === 0 || analyzing,
+        results.length === 0 ||
+          analyzing ||
+          !this.readerCapabilities.annotations,
       ),
       this.createActionButton(
         document,
@@ -1899,9 +1914,11 @@ export class FigureSidebarPanel {
         return this.pinCard(result, sourceCard);
       });
     }
-    this.appendMenuItem(menu, "sidebar-go-to-page", () =>
-      this.options.onGoToPage(result),
-    );
+    if (this.readerCapabilities.navigation) {
+      this.appendMenuItem(menu, "sidebar-go-to-page", () =>
+        this.options.onGoToPage(result),
+      );
+    }
     this.appendMenuItem(menu, "sidebar-edit-comment", () =>
       this.openCommentEditor(result),
     );
@@ -2278,6 +2295,7 @@ export class FigureSidebarPanel {
   }
 
   private async goToPage(result: StoredFigureResult): Promise<void> {
+    if (!this.readerCapabilities.navigation) return;
     await this.options.onGoToPage(result);
   }
 
@@ -2345,10 +2363,18 @@ export class FigureSidebarPanel {
     return this.options.readerHost ?? readerHostAdapter;
   }
 
+  private get readerCapabilities() {
+    return this.readerHost.getCapabilities(this.options.reader);
+  }
+
   private releaseSidebarLease(): void {
-    const error = this.sidebarLease?.release();
-    this.sidebarLease = undefined;
-    if (error) Zotero.logError(error);
+    const lease = this.sidebarLease;
+    let error: Error | undefined;
+    for (let attempt = 0; lease?.active && attempt < 3; attempt++) {
+      error = lease.release();
+    }
+    if (!lease?.active) this.sidebarLease = undefined;
+    if (error && lease?.active) Zotero.logError(error);
   }
 
   private scheduleSidebarProbe(immediate = false): void {

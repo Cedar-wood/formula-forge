@@ -1,5 +1,6 @@
 import { StreamLanguage } from "@codemirror/language";
 import { stexMath } from "@codemirror/legacy-modes/mode/stex";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { basicSetup, EditorView } from "codemirror";
 import { config } from "../../../package.json";
 import type { FormulaBatchTarget } from "../../domain/formulaBatch";
@@ -15,12 +16,14 @@ import {
   isFormulaReviewQueueStatus,
   normalizeFormulaPaperReference,
   searchFormulaReviewQueue,
+  shouldApplyFormulaReviewUpdate,
   shouldShowFormulaReviewLibraryName,
   shouldWarnBeforeFormulaCopy,
   type FormulaReviewImage,
   type FormulaReviewQueueEntry,
   type FormulaReviewQueueFilter,
   type FormulaReviewSnapshot,
+  type FormulaReviewUpdateEvent,
   type RejectFormulaReviewRequest,
   type RequestFormulaModelReview,
   type RequestFormulaRecognition,
@@ -37,6 +40,19 @@ import { renderLatexToString } from "../../utils/renderLatex";
 
 const L10N_PREFIX = `${config.addonRef}-`;
 const PREVIEW_DELAY_MS = 80;
+const REVIEW_SEARCH_DEBOUNCE_MS = 120;
+
+export function createReviewEditorInteractionExtensions(
+  readOnly: boolean,
+): Extension {
+  return [
+    EditorState.readOnly.of(readOnly),
+    EditorView.editable.of(!readOnly),
+    EditorView.contentAttributes.of({
+      "aria-readonly": String(readOnly),
+    }),
+  ];
+}
 
 export interface FormulaReviewApi {
   copyCandidate(
@@ -69,7 +85,7 @@ export interface FormulaReviewApi {
   ): Promise<FormulaReviewQueueEntry>;
   subscribeFocus(listener: (entryID: string) => void): () => void;
   subscribeUpdates?(
-    listener: (entry: FormulaReviewQueueEntry) => void,
+    listener: (event: FormulaReviewUpdateEvent) => void,
   ): () => void;
 }
 
@@ -145,6 +161,8 @@ interface ReviewElements {
 }
 
 export class FormulaReviewView {
+  private activeActionEntryID?: string;
+  private actionRequestID = 0;
   private activeFilter: FormulaReviewQueueFilter = "pending";
   private activeDocumentKey = FORMULA_REVIEW_ALL_DOCUMENTS;
   private allEntries: FormulaReviewQueueEntry[] = [];
@@ -152,25 +170,33 @@ export class FormulaReviewView {
   private busy = false;
   private currentCandidateID?: string;
   private currentEntryID?: string;
-  private readonly collapsedAttachmentKeys = new Set<string>();
-  private readonly collapsedDocumentKeys = new Set<string>();
-  private readonly collapsedPageKeys = new Set<string>();
+  private conflictedEntry?: FormulaReviewQueueEntry;
+  private readonly userExpandedAttachmentKeys = new Set<string>();
+  private readonly userExpandedDocumentKeys = new Set<string>();
+  private readonly userExpandedPageKeys = new Set<string>();
   private disposed = false;
   private decisionBusy = false;
   private documentOrdinals: ReadonlyMap<string, number> = new Map();
   private discardWarning = "Discard the unsaved formula edit?";
   private editor?: EditorView;
+  private readonly editorInteraction = new Compartment();
+  private editorRevision = 0;
   private externalConflict = false;
   private filteredEntries: FormulaReviewQueueEntry[] = [];
   private imageRequestID = 0;
+  private highestSourceGeneration = 0;
   private previewTimer?: number;
   private previewValid = false;
   private providerProfiles: readonly FormulaReviewProviderOption[] = [];
+  private queueExpansionInitialized = false;
+  private pendingActionUpdates: FormulaReviewUpdateEvent[] = [];
   private refreshRequestID = 0;
   private resizingPointerID?: number;
   private searchQuery = "";
+  private reviewSearchTimer?: number;
   private readonly selectedRecognitionEntryIDs = new Set<string>();
   private snapshotLoaded = false;
+  private readonly tombstoneGenerations = new Map<string, number>();
   private unsubscribeFocus?: () => void;
   private unsubscribeUpdates?: () => void;
 
@@ -189,8 +215,8 @@ export class FormulaReviewView {
     this.unsubscribeFocus = this.api.subscribeFocus((entryID) =>
       this.focusRequestedEntry(entryID),
     );
-    this.unsubscribeUpdates = this.api.subscribeUpdates?.((entry) =>
-      this.receiveExternalUpdate(entry),
+    this.unsubscribeUpdates = this.api.subscribeUpdates?.((event) =>
+      this.receiveExternalUpdate(event),
     );
     await this.refresh(false);
   }
@@ -198,6 +224,9 @@ export class FormulaReviewView {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.actionRequestID++;
+    this.activeActionEntryID = undefined;
+    this.pendingActionUpdates = [];
     this.batchRecognitionController?.abort();
     this.batchRecognitionController = undefined;
     this.unsubscribeFocus?.();
@@ -207,6 +236,10 @@ export class FormulaReviewView {
     if (this.previewTimer !== undefined) {
       this.viewWindow.clearTimeout(this.previewTimer);
       this.previewTimer = undefined;
+    }
+    if (this.reviewSearchTimer !== undefined) {
+      this.viewWindow.clearTimeout(this.reviewSearchTimer);
+      this.reviewSearchTimer = undefined;
     }
     this.editor?.destroy();
     this.editor = undefined;
@@ -244,6 +277,16 @@ export class FormulaReviewView {
         return;
       }
       this.searchQuery = this.elements.queueSearch.value;
+      this.scheduleReviewSearch();
+    });
+    this.elements.queueSearch.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !this.elements.queueSearch.value) return;
+      if (!this.confirmDiscardDraft()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.cancelReviewSearch();
+      this.searchQuery = "";
+      this.elements.queueSearch.value = "";
       this.renderQueue();
     });
     this.elements.queueList.addEventListener("keydown", (event) =>
@@ -281,6 +324,7 @@ export class FormulaReviewView {
         this.elements.candidateSelect.value = this.currentCandidateID ?? "";
         return;
       }
+      this.invalidatePendingAction();
       this.selectCandidate(this.elements.candidateSelect.value);
     });
     this.elements.previous.addEventListener("click", () => this.navigate(-1));
@@ -379,12 +423,18 @@ export class FormulaReviewView {
         basicSetup,
         StreamLanguage.define(stexMath),
         EditorView.lineWrapping,
+        this.editorInteraction.of(
+          createReviewEditorInteractionExtensions(false),
+        ),
         EditorView.contentAttributes.of({
           "aria-label": "Formula LaTeX",
           spellcheck: "false",
         }),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) this.schedulePreview();
+          if (update.docChanged) {
+            this.editorRevision++;
+            this.schedulePreview();
+          }
         }),
         EditorView.theme(
           {
@@ -417,6 +467,7 @@ export class FormulaReviewView {
   private async refresh(confirmDiscard: boolean): Promise<void> {
     if (confirmDiscard && !this.confirmDiscardDraft()) return;
     const requestID = ++this.refreshRequestID;
+    const editorRevision = this.editorRevision;
     const blocksWorkspace = !this.snapshotLoaded;
     this.setBusy(true);
     this.clearError();
@@ -433,21 +484,48 @@ export class FormulaReviewView {
       const snapshot = await this.api.loadQueue();
       if (this.disposed || requestID !== this.refreshRequestID) return;
       this.snapshotLoaded = true;
-      this.allEntries = [...snapshot.entries];
-      this.documentOrdinals = buildFormulaReviewDocumentOrdinals(
-        this.allEntries,
-      );
+      const preserveDraft =
+        this.editorRevision !== editorRevision ||
+        (!confirmDiscard && (this.hasUnsavedDraft || this.externalConflict));
+      const currentChanged = this.mergeSnapshot(snapshot);
+      if (currentChanged) this.invalidatePendingAction();
+      if (preserveDraft && currentChanged) {
+        this.externalConflict = true;
+      } else if (!preserveDraft) {
+        this.externalConflict = false;
+        this.conflictedEntry = undefined;
+      }
       const requestedEntryID = this.api.getRequestedEntryID();
       const requestedEntry = requestedEntryID
         ? this.allEntries.find(({ id }) => id === requestedEntryID)
         : undefined;
-      if (requestedEntry) this.prepareExternalFocus(requestedEntry);
-      this.renderQueue(requestedEntryID ?? this.currentEntryID);
-      if (!blocksWorkspace) {
+      if (requestedEntry && !preserveDraft) {
+        this.prepareExternalFocus(requestedEntry);
+      }
+      this.renderQueue(
+        preserveDraft
+          ? this.currentEntryID
+          : (requestedEntryID ?? this.currentEntryID),
+        { preserveWorkspace: preserveDraft },
+      );
+      if (preserveDraft && currentChanged) {
+        setLocalizedText(
+          this.elements.actionStatus,
+          "review-external-update-conflict",
+        );
+      }
+      if (!blocksWorkspace && !(preserveDraft && currentChanged)) {
         setLocalizedText(this.elements.actionStatus, "review-refreshed");
       }
     } catch (error) {
       if (this.disposed || requestID !== this.refreshRequestID) return;
+      const errorGeneration = getFormulaReviewErrorGeneration(error);
+      if (
+        errorGeneration !== undefined &&
+        errorGeneration < this.highestSourceGeneration
+      ) {
+        return;
+      }
       this.showError(error);
       if (blocksWorkspace) {
         setLocalizedText(this.elements.emptyState, "review-load-error");
@@ -458,6 +536,24 @@ export class FormulaReviewView {
         this.setBusy(false);
       }
     }
+  }
+
+  private scheduleReviewSearch(): void {
+    this.cancelReviewSearch();
+    this.reviewSearchTimer = this.viewWindow.setTimeout(() => {
+      this.reviewSearchTimer = undefined;
+      if (!this.disposed) this.renderQueue();
+    }, REVIEW_SEARCH_DEBOUNCE_MS);
+  }
+
+  private cancelReviewSearch(): void {
+    if (this.reviewSearchTimer === undefined) return;
+    this.viewWindow.clearTimeout(this.reviewSearchTimer);
+    this.reviewSearchTimer = undefined;
+  }
+
+  private get searchExpandsQueue(): boolean {
+    return this.searchQuery.trim().length > 0;
   }
 
   private renderQueue(
@@ -475,8 +571,16 @@ export class FormulaReviewView {
       this.allEntries,
       this.documentOrdinals,
     );
-    if (this.searchQuery.trim()) {
-      for (const entry of this.filteredEntries) this.expandEntryPath(entry);
+    const selected =
+      this.filteredEntries.find(({ id }) => id === preferredEntryID) ??
+      this.filteredEntries[0];
+    if (
+      !this.queueExpansionInitialized &&
+      selected &&
+      !this.searchExpandsQueue
+    ) {
+      this.expandEntryPath(selected);
+      this.queueExpansionInitialized = true;
     }
     this.reconcileRecognitionSelection();
     const showLibraryName = shouldShowFormulaReviewLibraryName(
@@ -495,9 +599,6 @@ export class FormulaReviewView {
       this.updateActionState();
       return;
     }
-    const selected =
-      this.filteredEntries.find(({ id }) => id === preferredEntryID) ??
-      this.filteredEntries[0];
     if (!selected) {
       this.currentEntryID = undefined;
       this.currentCandidateID = undefined;
@@ -563,7 +664,9 @@ export class FormulaReviewView {
     section.className = "review-queue-document";
     const documentKey = getFormulaReviewDocumentKey(group);
     section.dataset.documentKey = documentKey;
-    const collapsed = this.collapsedDocumentKeys.has(documentKey);
+    const collapsed =
+      !this.searchExpandsQueue &&
+      !this.userExpandedDocumentKeys.has(documentKey);
     const heading = document.createElement("button");
     heading.type = "button";
     heading.className = "review-queue-document-heading";
@@ -606,137 +709,170 @@ export class FormulaReviewView {
     const body = document.createElement("div");
     body.className = "review-queue-document-body";
     body.hidden = collapsed;
-    heading.addEventListener("click", () => {
-      const nextCollapsed = !body.hidden;
-      body.hidden = nextCollapsed;
-      heading.setAttribute("aria-expanded", String(!nextCollapsed));
-      if (nextCollapsed) this.collapsedDocumentKeys.add(documentKey);
-      else this.collapsedDocumentKeys.delete(documentKey);
-      this.updateActionState();
-    });
     section.append(heading, body);
-    const hasSingleAttachment = group.attachments.length === 1;
-    for (const attachmentGroup of group.attachments) {
-      const attachment = document.createElement("section");
-      attachment.className = "review-queue-attachment";
-      attachment.classList.toggle("is-single-attachment", hasSingleAttachment);
-      attachment.title = attachmentGroup.attachmentTitle;
-      attachment.setAttribute("aria-label", attachmentGroup.attachmentTitle);
-      const attachmentKey = getFormulaReviewAttachmentKey({
-        attachmentKey: attachmentGroup.attachmentKey,
-        libraryID: group.libraryID,
-      });
-      attachment.dataset.attachmentKey = attachmentKey;
-      const attachmentCollapsed =
-        this.collapsedAttachmentKeys.has(attachmentKey);
-      const attachmentHeading = document.createElement("button");
-      attachmentHeading.type = "button";
-      attachmentHeading.className = "review-queue-attachment-heading";
-      attachmentHeading.classList.toggle(
-        "is-single-attachment",
-        hasSingleAttachment,
-      );
-      attachmentHeading.title = attachmentGroup.attachmentTitle;
-      attachmentHeading.setAttribute(
-        "aria-label",
-        attachmentGroup.attachmentTitle,
-      );
-      attachmentHeading.setAttribute(
-        "aria-expanded",
-        String(!attachmentCollapsed),
-      );
-      const attachmentCaret = document.createElement("span");
-      attachmentCaret.className = "review-queue-attachment-caret";
-      attachmentCaret.textContent = "▾";
-      attachmentCaret.setAttribute("aria-hidden", "true");
-      const attachmentText = document.createElement("span");
-      attachmentText.className = "review-queue-attachment-text";
-      const attachmentKind = document.createElement("span");
-      attachmentKind.className =
-        "review-queue-node-kind review-queue-pdf-badge";
-      setLocalizedText(attachmentKind, "review-tree-pdf");
-      const attachmentTitle = document.createElement("strong");
-      attachmentTitle.className = "review-queue-attachment-title";
-      attachmentTitle.classList.toggle(
-        "review-visually-hidden",
-        hasSingleAttachment,
-      );
-      attachmentTitle.textContent = attachmentGroup.attachmentTitle;
-      attachmentTitle.title = attachmentGroup.attachmentTitle;
-      attachmentText.append(attachmentKind, attachmentTitle);
-      const attachmentCount = document.createElement("span");
-      attachmentCount.className = "review-queue-attachment-count";
-      setLocalizedText(attachmentCount, "review-count", {
-        count: attachmentGroup.pages.reduce(
-          (total, page) => total + page.entries.length,
-          0,
-        ),
-      });
-      attachmentHeading.append(
-        attachmentCaret,
-        attachmentText,
-        attachmentCount,
-      );
-      const attachmentBody = document.createElement("div");
-      attachmentBody.className = "review-queue-attachment-body";
-      attachmentBody.hidden = attachmentCollapsed;
-      attachmentHeading.addEventListener("click", () => {
-        const nextCollapsed = !attachmentBody.hidden;
-        attachmentBody.hidden = nextCollapsed;
-        attachmentHeading.setAttribute("aria-expanded", String(!nextCollapsed));
-        if (nextCollapsed) this.collapsedAttachmentKeys.add(attachmentKey);
-        else this.collapsedAttachmentKeys.delete(attachmentKey);
-        this.updateActionState();
-      });
-      attachment.append(attachmentHeading, attachmentBody);
-      body.append(attachment);
-      for (const pageGroup of attachmentGroup.pages) {
-        const page = document.createElement("section");
-        page.className = "review-queue-page";
-        const pageKey = getFormulaReviewPageKey({
+    const populateDocumentBody = () => {
+      if (body.childElementCount) return;
+      const hasSingleAttachment = group.attachments.length === 1;
+      for (const attachmentGroup of group.attachments) {
+        const attachment = document.createElement("section");
+        attachment.className = "review-queue-attachment";
+        attachment.classList.toggle(
+          "is-single-attachment",
+          hasSingleAttachment,
+        );
+        attachment.title = attachmentGroup.attachmentTitle;
+        attachment.setAttribute("aria-label", attachmentGroup.attachmentTitle);
+        const attachmentKey = getFormulaReviewAttachmentKey({
           attachmentKey: attachmentGroup.attachmentKey,
           libraryID: group.libraryID,
-          pageIndex: pageGroup.pageIndex,
         });
-        page.dataset.pageKey = pageKey;
-        const pageCollapsed = this.collapsedPageKeys.has(pageKey);
-        const pageHeading = document.createElement("button");
-        pageHeading.type = "button";
-        pageHeading.className = "review-queue-page-heading";
-        pageHeading.setAttribute("aria-expanded", String(!pageCollapsed));
-        const pageCaret = document.createElement("span");
-        pageCaret.className = "review-queue-page-caret";
-        pageCaret.textContent = "▾";
-        pageCaret.setAttribute("aria-hidden", "true");
-        const pageLabel = document.createElement("span");
-        pageLabel.className = "review-queue-page-label";
-        setLocalizedText(pageLabel, "review-page", {
-          page: pageGroup.pageLabel,
-        });
-        const pageCount = document.createElement("span");
-        pageCount.className = "review-queue-page-count";
-        setLocalizedText(pageCount, "review-count", {
-          count: pageGroup.entries.length,
-        });
-        pageHeading.append(pageCaret, pageLabel, pageCount);
-        const pageList = document.createElement("div");
-        pageList.className = "review-queue-page-list";
-        pageList.hidden = pageCollapsed;
-        pageList.append(
-          ...pageGroup.entries.map((entry) => this.createQueueItem(entry)),
+        attachment.dataset.attachmentKey = attachmentKey;
+        const attachmentCollapsed =
+          !this.searchExpandsQueue &&
+          !this.userExpandedAttachmentKeys.has(attachmentKey);
+        const attachmentHeading = document.createElement("button");
+        attachmentHeading.type = "button";
+        attachmentHeading.className = "review-queue-attachment-heading";
+        attachmentHeading.classList.toggle(
+          "is-single-attachment",
+          hasSingleAttachment,
         );
-        pageHeading.addEventListener("click", () => {
-          const nextCollapsed = !pageList.hidden;
-          pageList.hidden = nextCollapsed;
-          pageHeading.setAttribute("aria-expanded", String(!nextCollapsed));
-          if (nextCollapsed) this.collapsedPageKeys.add(pageKey);
-          else this.collapsedPageKeys.delete(pageKey);
+        attachmentHeading.title = attachmentGroup.attachmentTitle;
+        attachmentHeading.setAttribute(
+          "aria-label",
+          attachmentGroup.attachmentTitle,
+        );
+        attachmentHeading.setAttribute(
+          "aria-expanded",
+          String(!attachmentCollapsed),
+        );
+        const attachmentCaret = document.createElement("span");
+        attachmentCaret.className = "review-queue-attachment-caret";
+        attachmentCaret.textContent = "▾";
+        attachmentCaret.setAttribute("aria-hidden", "true");
+        const attachmentText = document.createElement("span");
+        attachmentText.className = "review-queue-attachment-text";
+        const attachmentKind = document.createElement("span");
+        attachmentKind.className =
+          "review-queue-node-kind review-queue-pdf-badge";
+        setLocalizedText(attachmentKind, "review-tree-pdf");
+        const attachmentTitle = document.createElement("strong");
+        attachmentTitle.className = "review-queue-attachment-title";
+        attachmentTitle.classList.toggle(
+          "review-visually-hidden",
+          hasSingleAttachment,
+        );
+        attachmentTitle.textContent = attachmentGroup.attachmentTitle;
+        attachmentTitle.title = attachmentGroup.attachmentTitle;
+        attachmentText.append(attachmentKind, attachmentTitle);
+        const attachmentCount = document.createElement("span");
+        attachmentCount.className = "review-queue-attachment-count";
+        setLocalizedText(attachmentCount, "review-count", {
+          count: attachmentGroup.pages.reduce(
+            (total, page) => total + page.entries.length,
+            0,
+          ),
+        });
+        attachmentHeading.append(
+          attachmentCaret,
+          attachmentText,
+          attachmentCount,
+        );
+        const attachmentBody = document.createElement("div");
+        attachmentBody.className = "review-queue-attachment-body";
+        attachmentBody.hidden = attachmentCollapsed;
+        const populateAttachmentBody = () => {
+          if (attachmentBody.childElementCount) return;
+          for (const pageGroup of attachmentGroup.pages) {
+            const page = document.createElement("section");
+            page.className = "review-queue-page";
+            const pageKey = getFormulaReviewPageKey({
+              attachmentKey: attachmentGroup.attachmentKey,
+              libraryID: group.libraryID,
+              pageIndex: pageGroup.pageIndex,
+            });
+            page.dataset.pageKey = pageKey;
+            const pageCollapsed =
+              !this.searchExpandsQueue &&
+              !this.userExpandedPageKeys.has(pageKey);
+            const pageHeading = document.createElement("button");
+            pageHeading.type = "button";
+            pageHeading.className = "review-queue-page-heading";
+            pageHeading.setAttribute("aria-expanded", String(!pageCollapsed));
+            const pageCaret = document.createElement("span");
+            pageCaret.className = "review-queue-page-caret";
+            pageCaret.textContent = "▾";
+            pageCaret.setAttribute("aria-hidden", "true");
+            const pageLabel = document.createElement("span");
+            pageLabel.className = "review-queue-page-label";
+            setLocalizedText(pageLabel, "review-page", {
+              page: pageGroup.pageLabel,
+            });
+            const pageCount = document.createElement("span");
+            pageCount.className = "review-queue-page-count";
+            setLocalizedText(pageCount, "review-count", {
+              count: pageGroup.entries.length,
+            });
+            pageHeading.append(pageCaret, pageLabel, pageCount);
+            const pageList = document.createElement("div");
+            pageList.className = "review-queue-page-list";
+            pageList.hidden = pageCollapsed;
+            const populatePageList = () => {
+              if (pageList.childElementCount) return;
+              pageList.append(
+                ...pageGroup.entries.map((entry) =>
+                  this.createQueueItem(entry),
+                ),
+              );
+            };
+            if (!pageCollapsed) populatePageList();
+            pageHeading.addEventListener("click", () => {
+              const nextCollapsed = !pageList.hidden;
+              if (!nextCollapsed) populatePageList();
+              pageList.hidden = nextCollapsed;
+              pageHeading.setAttribute("aria-expanded", String(!nextCollapsed));
+              if (!this.searchExpandsQueue) {
+                if (nextCollapsed) this.userExpandedPageKeys.delete(pageKey);
+                else this.userExpandedPageKeys.add(pageKey);
+              }
+              this.updateActionState();
+            });
+            page.append(pageHeading, pageList);
+            attachmentBody.append(page);
+          }
+        };
+        if (!attachmentCollapsed) populateAttachmentBody();
+        attachmentHeading.addEventListener("click", () => {
+          const nextCollapsed = !attachmentBody.hidden;
+          if (!nextCollapsed) populateAttachmentBody();
+          attachmentBody.hidden = nextCollapsed;
+          attachmentHeading.setAttribute(
+            "aria-expanded",
+            String(!nextCollapsed),
+          );
+          if (!this.searchExpandsQueue) {
+            if (nextCollapsed)
+              this.userExpandedAttachmentKeys.delete(attachmentKey);
+            else this.userExpandedAttachmentKeys.add(attachmentKey);
+          }
           this.updateActionState();
         });
-        page.append(pageHeading, pageList);
-        attachmentBody.append(page);
+        attachment.append(attachmentHeading, attachmentBody);
+        body.append(attachment);
       }
-    }
+    };
+    if (!collapsed) populateDocumentBody();
+    heading.addEventListener("click", () => {
+      const nextCollapsed = !body.hidden;
+      if (!nextCollapsed) populateDocumentBody();
+      body.hidden = nextCollapsed;
+      heading.setAttribute("aria-expanded", String(!nextCollapsed));
+      if (!this.searchExpandsQueue) {
+        if (nextCollapsed) this.userExpandedDocumentKeys.delete(documentKey);
+        else this.userExpandedDocumentKeys.add(documentKey);
+      }
+      this.updateActionState();
+    });
     return section;
   }
 
@@ -798,6 +934,7 @@ export class FormulaReviewView {
     }
     const entry = this.filteredEntries.find(({ id }) => id === entryID);
     if (!entry) return;
+    if (entry.id !== this.currentEntryID) this.invalidatePendingAction();
     this.currentEntryID = entry.id;
     const queueItems =
       this.elements.queueList.querySelectorAll(".review-queue-item");
@@ -857,6 +994,7 @@ export class FormulaReviewView {
     this.elements.candidateSelect.value = candidate?.id ?? "";
     this.setEditorText(candidate?.latex ?? "");
     this.externalConflict = false;
+    this.conflictedEntry = undefined;
     if (!candidate) {
       setLocalizedText(this.elements.candidateMeta, "review-no-candidate");
     } else {
@@ -1101,25 +1239,32 @@ export class FormulaReviewView {
         return;
       }
     }
-    await this.perform(async () => {
+    await this.perform(async (isCurrent) => {
       await this.api.copyCandidate(
         entry.id,
         candidateID,
         dirty ? this.editorText : undefined,
       );
-      setLocalizedText(
-        this.elements.actionStatus,
-        dirty ? "review-copy-dirty-success" : "review-copy-success",
-      );
+      if (isCurrent()) {
+        setLocalizedText(
+          this.elements.actionStatus,
+          dirty ? "review-copy-dirty-success" : "review-copy-success",
+        );
+      }
     });
   }
 
   private async copyImage(): Promise<void> {
     const entry = this.currentEntry;
     if (!entry) return;
-    await this.perform(async () => {
+    await this.perform(async (isCurrent) => {
       await this.api.copyImage(entry.id);
-      setLocalizedText(this.elements.actionStatus, "review-copy-image-success");
+      if (isCurrent()) {
+        setLocalizedText(
+          this.elements.actionStatus,
+          "review-copy-image-success",
+        );
+      }
     });
   }
 
@@ -1134,7 +1279,7 @@ export class FormulaReviewView {
     ) {
       return;
     }
-    await this.perform(async () => {
+    await this.perform(async (isCurrent) => {
       const updated = await this.api.saveAndApprove({
         candidateID,
         entryID: entry.id,
@@ -1142,6 +1287,7 @@ export class FormulaReviewView {
         expectedRevision: entry.revision,
         latex: this.editorText,
       });
+      if (!isCurrent()) return;
       this.applyActionResult(updated);
       setLocalizedText(this.elements.actionStatus, "review-approved-success");
     });
@@ -1160,7 +1306,7 @@ export class FormulaReviewView {
     ) {
       return;
     }
-    await this.perform(async () => {
+    await this.perform(async (isCurrent) => {
       const updated = await this.api.saveDraft({
         candidateID,
         entryID: entry.id,
@@ -1168,12 +1314,29 @@ export class FormulaReviewView {
         expectedRevision: entry.revision,
         latex: this.editorText,
       });
+      if (!isCurrent()) return;
       this.applyActionResult(updated);
       setLocalizedText(this.elements.actionStatus, "review-draft-saved");
     });
   }
 
   private resetDraft(): void {
+    if (this.externalConflict) {
+      const current = this.allEntries.find(
+        ({ id }) => id === this.currentEntryID,
+      );
+      this.externalConflict = false;
+      this.conflictedEntry = undefined;
+      if (current) {
+        this.renderQueue(current.id);
+      } else {
+        this.currentEntryID = undefined;
+        this.currentCandidateID = undefined;
+        this.renderQueue();
+      }
+      setLocalizedText(this.elements.actionStatus, "review-draft-reset");
+      return;
+    }
     const candidate = this.currentEntry?.candidates.find(
       ({ id }) => id === this.currentCandidateID,
     );
@@ -1314,16 +1477,18 @@ export class FormulaReviewView {
             expectedRevision: entry.revision,
             latex: candidate.latex,
           });
-          const index = this.allEntries.findIndex(
-            ({ id }) => id === updated.id,
-          );
-          if (index >= 0) this.allEntries[index] = updated;
-          else this.allEntries.push(updated);
+          this.mergeUpdate({
+            entry: updated,
+            entryID: updated.id,
+            generation: updated.sourceGeneration,
+            kind: "upsert",
+          });
           approved++;
         } catch {
           failed++;
         }
       }
+      this.rebuildDocumentOrdinals();
       this.renderQueue();
       setLocalizedText(
         this.elements.actionStatus,
@@ -1343,13 +1508,14 @@ export class FormulaReviewView {
     if (!entry || !candidateID || entry.status === "stale") return;
     if (!this.viewWindow.confirm(await localize("review-reject-confirm")))
       return;
-    await this.perform(async () => {
+    await this.perform(async (isCurrent) => {
       const updated = await this.api.reject({
         candidateID,
         entryID: entry.id,
         expectedImageIdentity: entry.imageIdentity,
         expectedRevision: entry.revision,
       });
+      if (!isCurrent()) return;
       this.applyActionResult(updated);
       setLocalizedText(this.elements.actionStatus, "review-rejected-success");
     });
@@ -1363,13 +1529,19 @@ export class FormulaReviewView {
     ) {
       return;
     }
-    await this.perform(async () => {
+    await this.perform(async (isCurrent) => {
       const updated = await this.api.requestIndependentRecognition({
         entryID: entry.id,
         expectedImageIdentity: entry.imageIdentity,
         expectedRevision: entry.revision,
+        ...(entry.status === "unrecognized"
+          ? {}
+          : {
+              operationNonce: createRecognitionOperationNonce(this.viewWindow),
+            }),
         profileID: this.getSelectedProviderID("recognition"),
       });
+      if (!isCurrent()) return;
       this.applyActionResult(updated);
       setLocalizedText(
         this.elements.actionStatus,
@@ -1387,7 +1559,7 @@ export class FormulaReviewView {
     ) {
       return;
     }
-    await this.perform(async () => {
+    await this.perform(async (isCurrent) => {
       const updated = await this.api.requestModelReview({
         candidateID,
         entryID: entry.id,
@@ -1395,6 +1567,7 @@ export class FormulaReviewView {
         expectedRevision: entry.revision,
         profileID: this.getSelectedProviderID("review"),
       });
+      if (!isCurrent()) return;
       this.applyActionResult(updated);
       setLocalizedText(
         this.elements.actionStatus,
@@ -1403,28 +1576,41 @@ export class FormulaReviewView {
     });
   }
 
-  private upsertEntry(updated: FormulaReviewQueueEntry): void {
-    const index = this.allEntries.findIndex(({ id }) => id === updated.id);
-    if (index >= 0) this.allEntries[index] = updated;
-    else {
-      this.allEntries.push(updated);
-      this.documentOrdinals = buildFormulaReviewDocumentOrdinals(
-        this.allEntries,
-      );
-    }
-  }
-
   private applyActionResult(updated: FormulaReviewQueueEntry): void {
-    this.upsertEntry(updated);
+    const applied = this.mergeUpdate({
+      entry: updated,
+      entryID: updated.id,
+      generation: updated.sourceGeneration,
+      kind: "upsert",
+    });
+    const current = this.allEntries.find(({ id }) => id === updated.id);
+    if (!applied && current?.sourceGeneration !== updated.sourceGeneration) {
+      return;
+    }
+    this.rebuildDocumentOrdinals();
     this.externalConflict = false;
+    this.conflictedEntry = undefined;
     this.renderQueue(updated.id);
   }
 
-  private receiveExternalUpdate(updated: FormulaReviewQueueEntry): void {
-    const isCurrent = updated.id === this.currentEntryID;
-    const preserveDraft = this.hasUnsavedDraft;
-    this.upsertEntry(updated);
+  private receiveExternalUpdate(event: FormulaReviewUpdateEvent): void {
+    const isCurrent = event.entryID === this.currentEntryID;
+    const isOwnedActionUpdate =
+      isCurrent &&
+      event.kind === "upsert" &&
+      this.decisionBusy &&
+      this.activeActionEntryID === event.entryID;
+    if (isOwnedActionUpdate) {
+      this.pendingActionUpdates.push(event);
+      return;
+    }
+    const preserveDraft = this.hasUnsavedDraft || this.externalConflict;
+    const previousCurrent = isCurrent ? this.currentEntry : undefined;
+    if (!this.mergeUpdate(event)) return;
+    if (isCurrent) this.invalidatePendingAction();
+    this.rebuildDocumentOrdinals();
     if (isCurrent && preserveDraft) {
+      this.conflictedEntry ??= previousCurrent;
       this.externalConflict = true;
       this.renderQueue(this.currentEntryID, { preserveWorkspace: true });
       setLocalizedText(
@@ -1434,10 +1620,77 @@ export class FormulaReviewView {
       this.updateDraftState();
       return;
     }
-    if (!isCurrent && this.patchVisibleExternalUpdate(updated)) return;
+    if (
+      !isCurrent &&
+      event.kind === "upsert" &&
+      this.patchVisibleExternalUpdate(event.entry)
+    ) {
+      return;
+    }
     this.renderQueue(this.currentEntryID, {
       preserveWorkspace: preserveDraft,
     });
+  }
+
+  private mergeSnapshot(snapshot: FormulaReviewSnapshot): boolean {
+    this.highestSourceGeneration = Math.max(
+      this.highestSourceGeneration,
+      snapshot.snapshotGeneration,
+    );
+    const currentEntryID = this.currentEntryID;
+    const previousCurrent = this.currentEntry;
+    let currentChanged = false;
+    for (const tombstone of snapshot.tombstones) {
+      const applied = this.mergeUpdate({
+        entryID: tombstone.entryID,
+        generation: tombstone.generation,
+        kind: "delete",
+      });
+      currentChanged ||= applied && tombstone.entryID === currentEntryID;
+    }
+    for (const entry of snapshot.entries) {
+      const applied = this.mergeUpdate({
+        entry,
+        entryID: entry.id,
+        generation: entry.sourceGeneration,
+        kind: "upsert",
+      });
+      currentChanged ||= applied && entry.id === currentEntryID;
+    }
+    if (currentChanged) this.conflictedEntry ??= previousCurrent;
+    this.rebuildDocumentOrdinals();
+    return currentChanged;
+  }
+
+  private mergeUpdate(event: FormulaReviewUpdateEvent): boolean {
+    this.highestSourceGeneration = Math.max(
+      this.highestSourceGeneration,
+      event.generation,
+    );
+    const index = this.allEntries.findIndex(({ id }) => id === event.entryID);
+    const current = index >= 0 ? this.allEntries[index] : undefined;
+    const tombstoneGeneration = this.tombstoneGenerations.get(event.entryID);
+    if (!shouldApplyFormulaReviewUpdate(current, tombstoneGeneration, event)) {
+      return false;
+    }
+    if (event.kind === "upsert") {
+      if (index >= 0) this.allEntries[index] = event.entry;
+      else this.allEntries.push(event.entry);
+      if (
+        tombstoneGeneration !== undefined &&
+        event.generation > tombstoneGeneration
+      ) {
+        this.tombstoneGenerations.delete(event.entryID);
+      }
+    } else {
+      if (index >= 0) this.allEntries.splice(index, 1);
+      this.tombstoneGenerations.set(event.entryID, event.generation);
+    }
+    return true;
+  }
+
+  private rebuildDocumentOrdinals(): void {
+    this.documentOrdinals = buildFormulaReviewDocumentOrdinals(this.allEntries);
   }
 
   private patchVisibleExternalUpdate(
@@ -1546,6 +1799,7 @@ export class FormulaReviewView {
       !searchFormulaReviewQueue([entry], this.searchQuery, this.allEntries)
         .length
     ) {
+      this.cancelReviewSearch();
       this.searchQuery = "";
       this.elements.queueSearch.value = "";
     }
@@ -1553,9 +1807,9 @@ export class FormulaReviewView {
   }
 
   private expandEntryPath(entry: FormulaReviewQueueEntry): void {
-    this.collapsedDocumentKeys.delete(getFormulaReviewDocumentKey(entry));
-    this.collapsedAttachmentKeys.delete(getFormulaReviewAttachmentKey(entry));
-    this.collapsedPageKeys.delete(getFormulaReviewPageKey(entry));
+    this.userExpandedDocumentKeys.add(getFormulaReviewDocumentKey(entry));
+    this.userExpandedAttachmentKeys.add(getFormulaReviewAttachmentKey(entry));
+    this.userExpandedPageKeys.add(getFormulaReviewPageKey(entry));
   }
 
   private updateActionState(): void {
@@ -1592,7 +1846,8 @@ export class FormulaReviewView {
       !this.previewValid ||
       !dirty ||
       this.externalConflict;
-    this.elements.resetDraft.disabled = actionBusy || !dirty;
+    this.elements.resetDraft.disabled =
+      actionBusy || (!dirty && !this.externalConflict);
     this.elements.saveApprove.disabled =
       actionBusy ||
       !candidate ||
@@ -1635,18 +1890,48 @@ export class FormulaReviewView {
   }
 
   private confirmDiscardDraft(): boolean {
-    if (!this.hasUnsavedDraft) return true;
+    if (!this.hasUnsavedDraft && !this.externalConflict) return true;
     return this.viewWindow.confirm(this.discardWarning);
   }
 
-  private async perform(action: () => Promise<void>): Promise<void> {
+  private async perform(
+    action: (isCurrent: () => boolean) => Promise<void>,
+  ): Promise<void> {
+    const entryID = this.currentEntryID;
+    const candidateID = this.currentCandidateID;
+    const editorRevision = this.editorRevision;
+    const requestID = ++this.actionRequestID;
+    this.activeActionEntryID = entryID;
+    this.pendingActionUpdates = [];
+    const isCurrent = () =>
+      !this.disposed &&
+      requestID === this.actionRequestID &&
+      entryID === this.currentEntryID &&
+      candidateID === this.currentCandidateID &&
+      editorRevision === this.editorRevision;
     this.setDecisionBusy(true);
     this.clearError();
     try {
-      await action();
+      await action(isCurrent);
     } catch (error) {
-      this.showError(error);
+      if (isCurrent()) this.showError(error);
     } finally {
+      if (requestID === this.actionRequestID) {
+        const pendingUpdates = this.pendingActionUpdates;
+        this.pendingActionUpdates = [];
+        this.activeActionEntryID = undefined;
+        this.setDecisionBusy(false);
+        for (const event of pendingUpdates) this.receiveExternalUpdate(event);
+        this.updateActionState();
+      }
+    }
+  }
+
+  private invalidatePendingAction(): void {
+    this.actionRequestID++;
+    this.activeActionEntryID = undefined;
+    this.pendingActionUpdates = [];
+    if (this.decisionBusy) {
       this.setDecisionBusy(false);
       this.updateActionState();
     }
@@ -1801,6 +2086,7 @@ export class FormulaReviewView {
 
   private setBusy(busy: boolean): void {
     this.busy = busy;
+    this.syncInteractionLock();
     this.elements.batchApprove.disabled = busy;
     this.elements.batchRecognize.disabled = busy;
     this.elements.refresh.disabled = busy;
@@ -1813,17 +2099,32 @@ export class FormulaReviewView {
 
   private setDecisionBusy(busy: boolean): void {
     this.decisionBusy = busy;
-    this.elements.batchApprove.disabled = busy;
-    this.elements.batchRecognize.disabled = busy;
-    this.elements.copy.disabled = busy;
-    this.elements.copyImage.disabled = busy;
-    this.elements.reject.disabled = busy;
-    this.elements.resetDraft.disabled = busy;
-    this.elements.requestRecognition.disabled = busy;
-    this.elements.requestModelReview.disabled = busy;
-    this.elements.saveDraft.disabled = busy;
-    this.elements.saveApprove.disabled = busy;
+    this.syncInteractionLock();
+    const actionBusy = this.busy || this.decisionBusy;
+    this.elements.batchApprove.disabled = actionBusy;
+    this.elements.batchRecognize.disabled = actionBusy;
+    this.elements.copy.disabled = actionBusy;
+    this.elements.copyImage.disabled = actionBusy;
+    this.elements.reject.disabled = actionBusy;
+    this.elements.resetDraft.disabled = actionBusy;
+    this.elements.requestRecognition.disabled = actionBusy;
+    this.elements.requestModelReview.disabled = actionBusy;
+    this.elements.saveDraft.disabled = actionBusy;
+    this.elements.saveApprove.disabled = actionBusy;
     this.updateActionState();
+  }
+
+  private syncInteractionLock(): void {
+    const actionBusy = this.busy || this.decisionBusy;
+    if (this.editor) {
+      this.editor.dispatch({
+        effects: this.editorInteraction.reconfigure(
+          createReviewEditorInteractionExtensions(actionBusy),
+        ),
+      });
+    }
+    this.elements.candidateSelect.disabled =
+      actionBusy || this.currentEntry?.candidates.length === 0;
   }
 
   private setEntryLabel(
@@ -1877,7 +2178,12 @@ export class FormulaReviewView {
   }
 
   private get currentEntry(): FormulaReviewQueueEntry | undefined {
-    return this.allEntries.find(({ id }) => id === this.currentEntryID);
+    return (
+      this.allEntries.find(({ id }) => id === this.currentEntryID) ??
+      (this.externalConflict && this.conflictedEntry?.id === this.currentEntryID
+        ? this.conflictedEntry
+        : undefined)
+    );
   }
 
   private get editorText(): string {
@@ -2001,6 +2307,23 @@ function cssEscape(value: string): string {
 
 function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value));
+}
+
+function getFormulaReviewErrorGeneration(value: unknown): number | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const generation = (value as { sourceGeneration?: unknown }).sourceGeneration;
+  return typeof generation === "number" && Number.isSafeInteger(generation)
+    ? generation
+    : undefined;
+}
+
+function createRecognitionOperationNonce(viewWindow: Window): string {
+  const randomUUID = (
+    viewWindow.crypto as Crypto & { randomUUID?: () => string }
+  ).randomUUID;
+  return randomUUID
+    ? randomUUID.call(viewWindow.crypto)
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function start(): void {

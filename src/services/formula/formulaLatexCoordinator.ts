@@ -2,6 +2,7 @@ import type {
   FormulaLatexState,
   FormulaRecognitionInput,
   StoredFigureResult,
+  StoredFormulaDecisionResult,
 } from "../results/figureResultStore";
 import type { FormulaLatexPlatform } from "../../platform/zotero/formulaLatex";
 import { createZoteroFormulaLatexPlatform } from "../../platform/zotero/formulaLatex";
@@ -15,7 +16,11 @@ import {
   FormulaLatexServiceError,
   recognizeFormulaLatex,
 } from "./formulaLatexService";
-import type { FormulaProviderWorkflow } from "./formulaProviderWorkflow";
+import type {
+  FormulaProviderWorkflow,
+  ProviderReviewRequest,
+} from "./formulaProviderWorkflow";
+import type { FormulaCase } from "../../domain/formulaCases";
 import type { FormulaBatchTarget } from "../../domain/formulaBatch";
 import {
   FormulaProviderError,
@@ -23,8 +28,10 @@ import {
   isFormulaProviderErrorCode,
   type FormulaProviderErrorCode,
 } from "./providers/errors";
+import { FORMULA_PROMPT_VERSION } from "./providers";
 
 const FORMULA_REQUEST_CONCURRENCY = 2;
+const MAX_AUTOMATIC_ATTEMPTS = 10_000;
 
 export interface FormulaLatexUpdate {
   attachmentKey: string;
@@ -34,9 +41,9 @@ export interface FormulaLatexUpdate {
 
 type FormulaLatexListener = (update: FormulaLatexUpdate) => void;
 
-interface ActiveFormulaRecognition {
+interface ActiveFormulaRequest<Result> {
   controller: AbortController;
-  promise: Promise<StoredFigureResult>;
+  promise: Promise<Result>;
   settled: boolean;
   waiters: number;
 }
@@ -63,6 +70,10 @@ interface FormulaLatexResultStore {
     item: Zotero.Item,
     resultID: string,
   ): Promise<FormulaLatexState | undefined>;
+  readFormulaCase?(
+    item: Zotero.Item,
+    resultID: string,
+  ): Promise<FormulaCase | undefined>;
   updateFormulaLatex(
     item: Zotero.Item,
     resultID: string,
@@ -116,12 +127,23 @@ export interface FormulaLatexCoordinatorOptions {
   getApiKey?(): string;
   isAutoRecognitionEnabled?(): boolean;
   platform?: FormulaLatexPlatform;
-  providerWorkflow?: Pick<FormulaProviderWorkflow, "recognizeInput">;
+  providerWorkflow?: Pick<FormulaProviderWorkflow, "recognizeInput"> &
+    Partial<
+      Pick<
+        FormulaProviderWorkflow,
+        "getRecognitionRequestIdentity" | "getReviewRequestIdentity" | "review"
+      >
+    >;
   recognize?: typeof recognizeFormulaLatex;
+  resolveRecognitionProfileID?(requested?: string): string | undefined;
 }
 
 export interface FormulaLatexRecognitionOptions {
+  /** Internal auto-recognition path; retries require an explicit user action. */
+  automatic?: boolean;
   force?: boolean;
+  /** Separates an explicitly independent re-recognition operation. */
+  operationNonce?: string;
   profileID?: string;
   signal?: AbortSignal;
 }
@@ -131,7 +153,15 @@ export interface FormulaLatexEditSnapshot extends FormulaLatexState {
 }
 
 export class FormulaLatexCoordinator {
-  private readonly active = new Map<string, ActiveFormulaRecognition>();
+  private readonly active = new Map<
+    string,
+    ActiveFormulaRequest<StoredFigureResult>
+  >();
+  private readonly activeReviews = new Map<
+    string,
+    ActiveFormulaRequest<StoredFormulaDecisionResult>
+  >();
+  private readonly automaticAttempts = new Set<string>();
   private readonly getApiKey: () => string;
   private readonly isAutoEnabled: () => boolean;
   private readonly listeners = new Set<FormulaLatexListener>();
@@ -141,8 +171,17 @@ export class FormulaLatexCoordinator {
   private readonly providerWorkflow?: Pick<
     FormulaProviderWorkflow,
     "recognizeInput"
-  >;
+  > &
+    Partial<
+      Pick<
+        FormulaProviderWorkflow,
+        "getRecognitionRequestIdentity" | "getReviewRequestIdentity" | "review"
+      >
+    >;
   private readonly recognizer: typeof recognizeFormulaLatex;
+  private readonly resolveRecognitionProfileID: (
+    requested?: string,
+  ) => string | undefined;
 
   constructor(
     private readonly resultStore: FormulaLatexResultStore,
@@ -151,6 +190,8 @@ export class FormulaLatexCoordinator {
     this.platform = options.platform ?? createZoteroFormulaLatexPlatform();
     this.providerWorkflow = options.providerWorkflow;
     this.recognizer = options.recognize ?? recognizeFormulaLatex;
+    this.resolveRecognitionProfileID =
+      options.resolveRecognitionProfileID ?? ((requested) => requested);
     // Production code supplies ProviderWorkflow and its credential store.
     // The legacy recognizer remains injectable for focused compatibility
     // tests, but it must never fall back to a plaintext preference.
@@ -168,6 +209,7 @@ export class FormulaLatexCoordinator {
     if (this.lifecycleController.signal.aborted) return;
     this.lifecycleController.abort();
     this.listeners.clear();
+    this.automaticAttempts.clear();
   }
 
   public recognizeAttachment(item: Zotero.Item): void {
@@ -179,11 +221,13 @@ export class FormulaLatexCoordinator {
         for (const result of results) {
           if (result.kind !== "formula") continue;
           if (!result.latex && this.isAutoEnabled()) {
-            void this.recognize(item, result).catch((error) => {
-              if (!isCancellationError(error)) {
-                this.platform.logError(toError(error));
-              }
-            });
+            void this.recognize(item, result, { automatic: true }).catch(
+              (error) => {
+                if (!isCancellationError(error)) {
+                  this.platform.logError(toError(error));
+                }
+              },
+            );
           }
         }
       })
@@ -246,19 +290,109 @@ export class FormulaLatexCoordinator {
     if (result.kind !== "formula") {
       throw new Error("LaTeX recognition requires a formula result");
     }
-    if (result.latex && !options.force) return result;
-    const requestKey = `${item.libraryID}:${item.key}:${result.id}`;
+    if (options.force && !options.operationNonce?.trim()) {
+      throw new Error("Forced formula recognition requires an operation nonce");
+    }
+    const state = await this.resultStore.readFormulaRecognitionInput(
+      item,
+      result.id,
+      options.signal,
+    );
+    throwIfAborted(options.signal);
+    throwIfAborted(this.lifecycleController.signal);
+    if (!state) throw new Error("Formula result no longer exists");
+    if (state.latex && !options.force) return state.result;
+    const profileID = this.resolveRecognitionProfileID(options.profileID);
+    const providerIdentity =
+      this.providerWorkflow?.getRecognitionRequestIdentity?.(profileID) ??
+      JSON.stringify([profileID ?? null, "legacy", FORMULA_PROMPT_VERSION]);
+    if (options.automatic) {
+      const automaticKey = createAutomaticRecognitionFingerprint(
+        item,
+        result.id,
+        state.imageIdentity,
+        providerIdentity,
+      );
+      if (this.automaticAttempts.has(automaticKey)) return state.result;
+      this.rememberAutomaticAttempt(automaticKey);
+    }
+    const requestKey = createRecognitionFingerprint(item, result.id, state, {
+      force: options.force === true,
+      operationNonce: options.operationNonce,
+      providerIdentity,
+    });
     let active = this.active.get(requestKey);
+    if (active?.controller.signal.aborted) {
+      if (this.active.get(requestKey) === active) {
+        this.active.delete(requestKey);
+      }
+      active = undefined;
+    }
     if (!active) {
       active = this.startRecognition(
         item,
-        result,
+        state.result,
         requestKey,
         options.force === true,
-        options.profileID,
+        profileID,
       );
     }
     return this.waitForRecognition(active, options.signal);
+  }
+
+  /**
+   * Coalesces model reviews across every open Gallery/Review window. The key is
+   * deliberately semantic and secret-free: requests only join when the image,
+   * case revision, candidate text, provider profile/model and prompt match.
+   */
+  public async review(
+    item: Zotero.Item,
+    request: ProviderReviewRequest,
+  ): Promise<StoredFormulaDecisionResult> {
+    throwIfAborted(request.signal);
+    throwIfAborted(this.lifecycleController.signal);
+    const review = this.providerWorkflow?.review;
+    if (!review) throw new Error("Formula model review is unavailable");
+    const formulaCase = await this.resultStore.readFormulaCase?.(
+      item,
+      request.resultID,
+    );
+    throwIfAborted(request.signal);
+    throwIfAborted(this.lifecycleController.signal);
+    if (!formulaCase) throw new Error("Formula case no longer exists");
+    if (formulaCase.imageIdentity !== request.expectedImageIdentity) {
+      throw new Error("Formula image changed before model review");
+    }
+    if (formulaCase.revision !== request.expectedRevision) {
+      throw new Error("Formula case changed before model review");
+    }
+    const candidate = formulaCase.candidates.find(
+      ({ id }) => id === request.candidateID,
+    );
+    if (!candidate) throw new Error("Formula review candidate is unavailable");
+    const profileID = this.resolveRecognitionProfileID(request.profileID);
+    const providerIdentity =
+      this.providerWorkflow?.getReviewRequestIdentity?.(profileID) ??
+      JSON.stringify([
+        profileID ?? null,
+        "legacy-review",
+        FORMULA_PROMPT_VERSION,
+      ]);
+    const requestKey = createReviewFingerprint(item, request, {
+      candidateLatex: candidate.latex,
+      providerIdentity,
+    });
+    let active = this.activeReviews.get(requestKey);
+    if (active?.controller.signal.aborted) {
+      if (this.activeReviews.get(requestKey) === active) {
+        this.activeReviews.delete(requestKey);
+      }
+      active = undefined;
+    }
+    if (!active) {
+      active = this.startReview(item, request, requestKey, profileID);
+    }
+    return this.waitForRequest(active, request.signal);
   }
 
   public async update(
@@ -299,7 +433,7 @@ export class FormulaLatexCoordinator {
     requestKey: string,
     force: boolean,
     profileID?: string,
-  ): ActiveFormulaRecognition {
+  ): ActiveFormulaRequest<StoredFigureResult> {
     const controller = new AbortController();
     const abort = () => controller.abort();
     this.lifecycleController.signal.addEventListener("abort", abort, {
@@ -317,7 +451,7 @@ export class FormulaLatexCoordinator {
     const promise = operation.finally(() => {
       this.lifecycleController.signal.removeEventListener("abort", abort);
     });
-    const active: ActiveFormulaRecognition = {
+    const active: ActiveFormulaRequest<StoredFigureResult> = {
       controller,
       promise,
       settled: false,
@@ -331,6 +465,55 @@ export class FormulaLatexCoordinator {
     };
     void promise.then(finish, finish);
     return active;
+  }
+
+  private startReview(
+    item: Zotero.Item,
+    request: ProviderReviewRequest,
+    requestKey: string,
+    profileID?: string,
+  ): ActiveFormulaRequest<StoredFormulaDecisionResult> {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    this.lifecycleController.signal.addEventListener("abort", abort, {
+      once: true,
+    });
+    if (this.lifecycleController.signal.aborted) controller.abort();
+    const operation = this.runReview(
+      item,
+      request,
+      profileID,
+      controller.signal,
+    );
+    const promise = operation.finally(() => {
+      this.lifecycleController.signal.removeEventListener("abort", abort);
+    });
+    const active: ActiveFormulaRequest<StoredFormulaDecisionResult> = {
+      controller,
+      promise,
+      settled: false,
+      waiters: 0,
+    };
+    this.activeReviews.set(requestKey, active);
+    const finish = () => {
+      active.settled = true;
+      if (this.activeReviews.get(requestKey) === active) {
+        this.activeReviews.delete(requestKey);
+      }
+    };
+    void promise.then(finish, finish);
+    return active;
+  }
+
+  private rememberAutomaticAttempt(key: string): void {
+    this.automaticAttempts.add(key);
+    while (this.automaticAttempts.size > MAX_AUTOMATIC_ATTEMPTS) {
+      const oldest = this.automaticAttempts.values().next().value as
+        | string
+        | undefined;
+      if (oldest === undefined) break;
+      this.automaticAttempts.delete(oldest);
+    }
   }
 
   private async runRecognition(
@@ -382,6 +565,35 @@ export class FormulaLatexCoordinator {
     }
   }
 
+  private async runReview(
+    item: Zotero.Item,
+    request: ProviderReviewRequest,
+    profileID: string | undefined,
+    signal: AbortSignal,
+  ): Promise<StoredFormulaDecisionResult> {
+    let release: (() => void) | undefined;
+    try {
+      release = await this.permits.acquire(signal);
+      const review = this.providerWorkflow?.review;
+      if (!review) throw new Error("Formula model review is unavailable");
+      const saved = await review.call(this.providerWorkflow, item, {
+        ...request,
+        ...(profileID ? { profileID } : {}),
+        signal,
+      });
+      throwIfAborted(signal);
+      this.notify(item, saved.result);
+      return saved;
+    } catch (error) {
+      if (signal.aborted || isCancellationError(error)) {
+        throw new OperationCancelledError();
+      }
+      throw error;
+    } finally {
+      release?.();
+    }
+  }
+
   private async runLegacyRecognition(
     item: Zotero.Item,
     resultID: string,
@@ -412,12 +624,19 @@ export class FormulaLatexCoordinator {
   }
 
   private waitForRecognition(
-    active: ActiveFormulaRecognition,
+    active: ActiveFormulaRequest<StoredFigureResult>,
     signal?: AbortSignal,
   ): Promise<StoredFigureResult> {
+    return this.waitForRequest(active, signal);
+  }
+
+  private waitForRequest<Result>(
+    active: ActiveFormulaRequest<Result>,
+    signal?: AbortSignal,
+  ): Promise<Result> {
     throwIfAborted(signal);
     active.waiters++;
-    return new Promise<StoredFigureResult>((resolve, reject) => {
+    return new Promise<Result>((resolve, reject) => {
       let waiting = true;
       const finish = (): boolean => {
         if (!waiting) return false;
@@ -710,4 +929,64 @@ function createBatchFailureError(failure: FormulaLatexBatchFailure): Error {
   const error = new Error(failure.message);
   error.name = "FormulaLatexBatchError";
   return error;
+}
+
+function createRecognitionFingerprint(
+  item: Zotero.Item,
+  resultID: string,
+  state: FormulaLatexState,
+  options: {
+    force: boolean;
+    operationNonce?: string;
+    providerIdentity: string;
+  },
+): string {
+  return JSON.stringify([
+    "recognition",
+    item.libraryID,
+    item.key,
+    resultID,
+    state.imageIdentity,
+    state.caseRevision ?? null,
+    state.latex,
+    options.providerIdentity,
+    options.force,
+    options.operationNonce?.trim() || null,
+  ]);
+}
+
+function createReviewFingerprint(
+  item: Zotero.Item,
+  request: ProviderReviewRequest,
+  options: { candidateLatex: string; providerIdentity: string },
+): string {
+  return JSON.stringify([
+    "review",
+    item.libraryID,
+    item.key,
+    request.resultID,
+    request.expectedImageIdentity,
+    request.expectedRevision,
+    request.candidateID,
+    options.candidateLatex,
+    options.providerIdentity,
+    false,
+    null,
+  ]);
+}
+
+function createAutomaticRecognitionFingerprint(
+  item: Zotero.Item,
+  resultID: string,
+  imageIdentity: string,
+  providerIdentity: string,
+): string {
+  return JSON.stringify([
+    "automatic-recognition",
+    item.libraryID,
+    item.key,
+    resultID,
+    imageIdentity,
+    providerIdentity,
+  ]);
 }

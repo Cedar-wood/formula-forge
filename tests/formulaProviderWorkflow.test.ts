@@ -30,6 +30,7 @@ import type {
   StoredFormulaCandidateAppendResult,
   StoredFormulaDecisionResult,
 } from "../src/services/results/figureResultStore";
+import { OperationCancelledError } from "../src/utils/cancellation";
 
 const profile: ProviderProfile = {
   adapterId: "openai-compatible",
@@ -60,6 +61,7 @@ class TestAdapter implements FormulaProviderAdapter {
     verdict: "revise",
   };
   public retryFirstRecognition = false;
+  public recognizeOperation?: () => Promise<RecognitionOutput>;
 
   public async validateProfile() {
     return {
@@ -72,6 +74,7 @@ class TestAdapter implements FormulaProviderAdapter {
 
   public async recognize(): Promise<RecognitionOutput> {
     this.recognizeCalls++;
+    if (this.recognizeOperation) return this.recognizeOperation();
     if (this.retryFirstRecognition && this.recognizeCalls === 1) {
       throw new FormulaProviderError("rate-limit", {
         retryAfterMs: 0,
@@ -130,6 +133,46 @@ test("provider workflow retries only an explicit retry-after 429", async () => {
   assert.equal(adapter.recognizeCalls, 2);
 });
 
+test("provider request identity binds model and prompt without credentials", async () => {
+  const workflow = await createWorkflow(
+    new WorkflowMemoryStore(),
+    new TestAdapter(),
+  );
+
+  const identity = workflow.getRecognitionRequestIdentity(profile.id);
+  const reviewIdentity = workflow.getReviewRequestIdentity(profile.id);
+
+  assert.deepEqual(JSON.parse(identity), [
+    profile.id,
+    profile.adapterId,
+    profile.endpoint,
+    profile.model,
+    profile.promptVersion,
+  ]);
+  assert.doesNotMatch(identity, /secret-key|credentialRef/);
+  assert.equal(reviewIdentity, identity);
+});
+
+test("does not persist provider output that arrives after cancellation", async () => {
+  const adapter = new TestAdapter();
+  const output = deferred<RecognitionOutput>();
+  adapter.recognizeOperation = () => output.promise;
+  const store = new WorkflowMemoryStore();
+  const workflow = await createWorkflow(store, adapter);
+  const controller = new AbortController();
+
+  const pending = workflow.recognize({} as Zotero.Item, "formula-1", {
+    signal: controller.signal,
+  });
+  while (adapter.recognizeCalls === 0) await Promise.resolve();
+  controller.abort();
+  output.resolve(adapter.recognitionOutput);
+
+  await assert.rejects(pending, OperationCancelledError);
+  assert.equal(store.candidateWrites, 0);
+  assert.equal(store.failureWrites, 0);
+});
+
 async function createWorkflow(
   store: FormulaProviderWorkflowStore,
   adapter: FormulaProviderAdapter,
@@ -164,6 +207,8 @@ async function createWorkflow(
 }
 
 class WorkflowMemoryStore implements FormulaProviderWorkflowStore {
+  public candidateWrites = 0;
+  public failureWrites = 0;
   private formulaCase: FormulaCase = createEmptyFormulaCase(
     "formula-1",
     "image-identity-1",
@@ -200,6 +245,7 @@ class WorkflowMemoryStore implements FormulaProviderWorkflowStore {
     _resultID: string,
     input: AppendFormulaCandidateInput,
   ): Promise<StoredFormulaCandidateAppendResult> {
+    this.candidateWrites++;
     assert.equal(input.expectedRevision, this.formulaCase.revision);
     const candidate: FormulaCandidate = {
       createdAt: "2026-08-27T00:00:01.000Z",
@@ -255,6 +301,7 @@ class WorkflowMemoryStore implements FormulaProviderWorkflowStore {
     _resultID: string,
     input: RecordFormulaRunInput,
   ): Promise<StoredFormulaDecisionResult> {
+    this.failureWrites++;
     this.formulaCase = {
       ...this.formulaCase,
       revision: this.formulaCase.revision + 1,
@@ -264,4 +311,15 @@ class WorkflowMemoryStore implements FormulaProviderWorkflowStore {
     };
     return { formulaCase: this.formulaCase, result: this.result };
   }
+}
+
+function deferred<Value>(): {
+  promise: Promise<Value>;
+  resolve(value: Value): void;
+} {
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((next) => {
+    resolve = next;
+  });
+  return { promise, resolve };
 }

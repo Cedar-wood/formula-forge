@@ -5,6 +5,10 @@ import test from "node:test";
 test("packages the formula review workbench and hooks API", () => {
   const build = readFileSync("scripts/build.mjs", "utf8");
   const hooks = readFileSync("src/hooks.ts", "utf8");
+  const reviewIndex = readFileSync(
+    "src/services/formula/formulaReviewIndex.ts",
+    "utf8",
+  );
   const markup = readFileSync("addon/chrome/content/review/index.html", "utf8");
   const view = readFileSync("src/features/review/formulaReviewView.ts", "utf8");
   const styles = readFileSync(
@@ -15,9 +19,10 @@ test("packages the formula review workbench and hooks API", () => {
   assert.match(build, /review\/formula-review/);
   assert.match(hooks, /addon\.api\.formulaReview/);
   assert.match(hooks, /new FormulaReviewController/);
+  assert.match(reviewIndex, /subscribeCommits\?[\s\S]*refreshAttachment\(/);
   assert.match(
-    hooks,
-    /formulaLatex\.subscribe\([\s\S]*reviewIndex[\s\S]*\.refreshEntry\(/,
+    reviewIndex,
+    /isFormulaReviewEqualGenerationConflict[\s\S]*scheduleTargetedRefresh/,
   );
   assert.match(hooks, /saveDraft/);
   assert.match(styles, /\[hidden\]\s*\{[^}]*display:\s*none\s*!important/);
@@ -66,7 +71,22 @@ test("packages the formula review workbench and hooks API", () => {
   assert.match(styles, /aria-expanded="false"/);
   assert.match(styles, /\.review-candidate-card\.is-viewed/);
   assert.match(view, /const requestID = \+\+this\.refreshRequestID/);
+  assert.doesNotMatch(
+    view,
+    /this\.allEntries\s*=\s*\[\.\.\.snapshot\.entries\]/,
+  );
+  assert.match(view, /this\.mergeSnapshot\(snapshot\)/);
+  assert.match(view, /this\.tombstoneGenerations/);
+  assert.match(
+    view,
+    /preserveDraft[\s\S]*this\.externalConflict = true[\s\S]*preserveWorkspace: true/,
+  );
+  assert.match(view, /errorGeneration < this\.highestSourceGeneration/);
   assert.match(view, /const blocksWorkspace = !this\.snapshotLoaded/);
+  assert.match(
+    view,
+    /const actionBusy = this\.busy \|\| this\.decisionBusy;[\s\S]*editorInteraction\.reconfigure/,
+  );
   assert.match(view, /groupFormulaReviewQueue\(this\.filteredEntries\)/);
   assert.match(view, /buildFormulaReviewDocumentOrdinals/);
   assert.match(view, /this\.documentOrdinals\.get\(entry\.id\)/);
@@ -75,10 +95,16 @@ test("packages the formula review workbench and hooks API", () => {
   assert.match(domain, /pagesByIndex:\s*Map/);
   assert.match(view, /group\.attachments/);
   assert.match(view, /attachmentGroup\.pages/);
+  assert.match(view, /const REVIEW_SEARCH_DEBOUNCE_MS = 120/);
+  assert.match(view, /this\.scheduleReviewSearch\(\)/);
   assert.match(
     view,
-    /if \(this\.searchQuery\.trim\(\)\)[\s\S]*this\.expandEntryPath\(entry\)/,
+    /event\.key !== "Escape"[\s\S]*this\.cancelReviewSearch\(\)[\s\S]*this\.searchQuery = ""/,
   );
+  assert.match(view, /!this\.searchExpandsQueue/);
+  assert.match(view, /const populateDocumentBody = \(\) =>/);
+  assert.match(view, /const populateAttachmentBody = \(\) =>/);
+  assert.match(view, /const populatePageList = \(\) =>/);
   assert.match(view, /shouldShowFormulaReviewLibraryName\(entries\)/);
   assert.match(
     view,
@@ -136,8 +162,8 @@ test("packages the formula review workbench and hooks API", () => {
   assert.match(view, /patchVisibleExternalUpdate/);
   assert.match(view, /row\.replaceWith\(this\.createQueueItem\(updated\)\)/);
   assert.match(view, /prepareExternalFocus/);
-  assert.match(view, /collapsedAttachmentKeys\.delete/);
-  assert.match(view, /collapsedPageKeys\.delete/);
+  assert.match(view, /userExpandedAttachmentKeys\.add/);
+  assert.match(view, /userExpandedPageKeys\.add/);
   assert.match(view, /dirty \? this\.editorText : undefined/);
   assert.match(view, /review-copy-dirty-warning/);
   assert.match(view, /summary\.representativeFailure/);

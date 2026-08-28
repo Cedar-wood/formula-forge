@@ -161,3 +161,81 @@ test("returns Reader listeners, timers, and active analysis tasks to baseline af
     }
   }
 });
+
+test("retries start after an inactive Reader toolbar registration", () => {
+  const previousZotero = (globalThis as { Zotero?: unknown }).Zotero;
+  const errors: Error[] = [];
+  (globalThis as { Zotero?: unknown }).Zotero = {
+    Prefs: { get: () => false },
+    logError: (error: Error) => errors.push(error),
+  };
+  let registrations = 0;
+  let inactiveDisposals = 0;
+  let activeDisposals = 0;
+  const readerHost = {
+    probeExistingPdfReaderDocuments: () => ({
+      available: true,
+      readers: [],
+    }),
+    registerToolbarListener: () => {
+      registrations++;
+      if (registrations === 1) {
+        return {
+          active: false,
+          dispose: () => {
+            inactiveDisposals++;
+            return undefined;
+          },
+          error: new Error("temporarily unavailable"),
+        };
+      }
+      let active = true;
+      return {
+        get active() {
+          return active;
+        },
+        dispose: () => {
+          if (active) {
+            active = false;
+            activeDisposals++;
+          }
+          return undefined;
+        },
+      };
+    },
+  } as unknown as ReaderHostAdapter;
+  const formulaLatex = {
+    subscribe: () => () => undefined,
+  } as unknown as FormulaLatexCoordinator;
+  const layoutAnalyzer = {
+    dispose: () => undefined,
+    prewarm: async () => undefined,
+  } as unknown as LayoutAnalyzer;
+  const win = {
+    clearTimeout: () => undefined,
+    setTimeout: () => 1,
+  } as unknown as Window;
+  const controller = new FigureReaderController(win, {
+    formulaLatex,
+    layoutAnalyzer,
+    readerHost,
+    resultStore: {} as FigureResultStore,
+  });
+
+  try {
+    controller.start();
+    controller.start();
+
+    assert.equal(registrations, 2);
+    assert.equal(inactiveDisposals, 1);
+    assert.equal(errors[0]?.message, "temporarily unavailable");
+  } finally {
+    controller.dispose();
+    assert.equal(activeDisposals, 1);
+    if (previousZotero === undefined) {
+      delete (globalThis as { Zotero?: unknown }).Zotero;
+    } else {
+      (globalThis as { Zotero?: unknown }).Zotero = previousZotero;
+    }
+  }
+});

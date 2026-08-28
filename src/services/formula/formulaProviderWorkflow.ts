@@ -93,6 +93,21 @@ export class FormulaProviderWorkflow {
     private readonly configuration: FormulaProviderConfiguration,
   ) {}
 
+  /**
+   * Stable, secret-free semantic identity used to coalesce provider calls.
+   * Editing a profile in place must not join an older in-flight request.
+   */
+  public getRecognitionRequestIdentity(profileID?: string): string {
+    const profile = this.requireProfile(profileID, "recognition");
+    return createProviderRequestIdentity(profile);
+  }
+
+  /** Stable, secret-free identity for coalescing semantically equal reviews. */
+  public getReviewRequestIdentity(profileID?: string): string {
+    const profile = this.requireProfile(profileID, "review");
+    return createProviderRequestIdentity(profile);
+  }
+
   public async validateProfile(
     profileID: string,
     signal?: AbortSignal,
@@ -139,8 +154,10 @@ export class FormulaProviderWorkflow {
     input: FormulaRecognitionInput,
     options: { profileID?: string; signal?: AbortSignal } = {},
   ): Promise<ProviderRecognitionResult> {
+    throwIfAborted(options.signal);
     const profile = this.requireProfile(options.profileID, "recognition");
     const credential = await this.requireCredential(profile);
+    throwIfAborted(options.signal);
     const startedAt = new Date().toISOString();
     const runID = createRecordID("run");
     try {
@@ -153,6 +170,8 @@ export class FormulaProviderWorkflow {
           signal: options.signal,
         }),
       );
+      // Cancellation is honored until the atomic local persistence phase.
+      throwIfAborted(options.signal);
       const run = createSuccessfulRun(
         runID,
         "recognition",
@@ -223,6 +242,7 @@ export class FormulaProviderWorkflow {
 
     const profile = this.requireProfile(request.profileID, "review");
     const credential = await this.requireCredential(profile);
+    throwIfAborted(request.signal);
     const startedAt = new Date().toISOString();
     const runID = createRecordID("run");
     try {
@@ -236,6 +256,8 @@ export class FormulaProviderWorkflow {
           signal: request.signal,
         }),
       );
+      // Finish the multi-file local decision transaction once it begins.
+      throwIfAborted(request.signal);
       const run = createSuccessfulRun(
         runID,
         "review",
@@ -388,11 +410,15 @@ export class FormulaProviderWorkflow {
   ): Promise<Output> {
     return this.withProviderPermits(profile, signal, async () => {
       try {
-        return await operation();
+        const output = await operation();
+        throwIfAborted(signal);
+        return output;
       } catch (error) {
         if (!shouldRetry(error)) throw error;
         await waitForRetry(error.retryAfterMs as number, signal);
-        return operation();
+        const output = await operation();
+        throwIfAborted(signal);
+        return output;
       }
     });
   }
@@ -529,6 +555,16 @@ function assertExpectedCase(
 function cleanReason(value: string | undefined): string | undefined {
   const reason = value?.trim();
   return reason ? reason.slice(0, 10_000) : undefined;
+}
+
+function createProviderRequestIdentity(profile: ProviderProfile): string {
+  return JSON.stringify([
+    profile.id,
+    profile.adapterId,
+    profile.endpoint,
+    profile.model,
+    profile.promptVersion,
+  ]);
 }
 
 function createRecordID(prefix: string): string {
