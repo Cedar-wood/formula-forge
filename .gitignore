@@ -1,6 +1,8 @@
 .DS_Store
 AGENTS.md
 .vscode/
+# Local build and release artifacts. Final release bundles are bound to Git
+# annotated tags by SHA-256 but remain outside the source history.
 build/
 builds/
 logs/

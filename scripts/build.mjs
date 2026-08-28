@@ -1,5 +1,4 @@
 import { build } from "esbuild";
-import { zip } from "compressing";
 import { createHash } from "crypto";
 import {
   existsSync,
@@ -14,18 +13,26 @@ import {
 import path from "path";
 import { pathToFileURL } from "url";
 import replaceInFile from "replace-in-file";
-import details from "../package.json" with { type: "json" };
-import modelManifest from "../model-manifest.json" with { type: "json" };
+import { createDeterministicZip } from "./deterministic-zip.mjs";
+import {
+  getGitMetadata,
+  getSourceDateEpoch,
+  loadReleaseContext,
+} from "./release-common.mjs";
 import {
   Logger,
   clearFolder,
   copyFileSync,
   copyFolderRecursiveSync,
-  dateFormat,
 } from "./utils.mjs";
 
 const { replaceInFileSync } = replaceInFile;
 const BUILD_DIR = "build";
+const releaseContext = loadReleaseContext();
+const details = releaseContext.details;
+const modelManifest = releaseContext.modelManifest;
+const gitMetadata = getGitMetadata({ allowDirty: true });
+const sourceDateEpoch = getSourceDateEpoch(gitMetadata);
 const RUNTIME_DIST_FILES = [
   "ort-wasm-simd-threaded.jsep.mjs",
   "ort-wasm-simd-threaded.jsep.wasm",
@@ -48,7 +55,6 @@ process.env.NODE_ENV =
   process.argv[2] === "production" ? "production" : "development";
 
 const { author, description, version, config } = details;
-const isPreRelease = version.includes("-");
 const hasUpdateURL = isNonEmptyString(config.updateURL);
 const hasUpdateLink = isNonEmptyString(config.updateLink);
 if (!hasUpdateURL) {
@@ -56,10 +62,24 @@ if (!hasUpdateURL) {
     "Zotero 10 requires config.updateURL in the install manifest",
   );
 }
-const hasUpdateChannel = hasUpdateLink;
-const resolvedUpdateURL = hasUpdateChannel
-  ? resolveUpdateURL(config.updateURL)
-  : config.updateURL;
+if (hasUpdateLink) {
+  throw new Error(
+    "Formula Forge releases are manual-only; config.updateLink must stay unset",
+  );
+}
+const resolvedUpdateURL = config.updateURL;
+const buildIdentifier =
+  process.env.NODE_ENV === "production"
+    ? createHash("sha256")
+        .update(`${version}\0${gitMetadata.commit}\0${gitMetadata.tree}`)
+        .digest("hex")
+        .slice(0, 16)
+    : createHash("sha256")
+        .update(
+          `${version}\0${gitMetadata.commit}\0${gitMetadata.tree}\0development`,
+        )
+        .digest("hex")
+        .slice(0, 16);
 
 export const esbuildOptions = {
   bundle: true,
@@ -83,10 +103,9 @@ export const esbuildOptions = {
 };
 
 export async function main() {
-  const startedAt = Date.now();
-  const buildTime = dateFormat("YYYY-mm-dd HH:MM:SS", new Date());
+  const startedAt = performance.now();
   Logger.info(
-    `[Build] dir=${BUILD_DIR}, version=${version}, time=${buildTime}, env=${process.env.NODE_ENV}`,
+    `[Build] dir=${BUILD_DIR}, version=${version}, source=${gitMetadata.commit.slice(0, 12)}, env=${process.env.NODE_ENV}`,
   );
 
   validateSourceAssets();
@@ -97,27 +116,28 @@ export async function main() {
   removeBuildNoise(path.join(BUILD_DIR, "addon"));
   removeLegacyAssets();
   prepareRuntimeAssets();
-  replacePlaceholders(buildTime);
+  prepareReleaseAssets();
+  replacePlaceholders();
   prepareLocaleFiles();
 
   Logger.debug("[Build] Bundling plugin source");
   await build(esbuildOptions);
 
   if (process.env.NODE_ENV === "production") {
-    if (hasUpdateChannel) {
-      prepareUpdateJson();
-    } else {
-      removeDisabledUpdateManifests();
-    }
     Logger.debug("[Build] Packing XPI");
-    await zip.compressDir(
-      path.join(BUILD_DIR, "addon"),
-      path.join(BUILD_DIR, config.xpiFileName),
-      { ignoreBase: true },
+    const packed = createDeterministicZip({
+      epochSeconds: sourceDateEpoch,
+      outputFile: path.join(BUILD_DIR, config.xpiFileName),
+      sourceDirectory: path.join(BUILD_DIR, "addon"),
+    });
+    Logger.debug(
+      `[Build] Packed ${packed.entries} deterministic entries (${packed.size} bytes)`,
     );
   }
 
-  Logger.info(`[Build] Finished in ${(Date.now() - startedAt) / 1_000} s`);
+  Logger.info(
+    `[Build] Finished in ${(performance.now() - startedAt) / 1_000} s`,
+  );
 }
 
 function validateSourceAssets() {
@@ -136,15 +156,26 @@ function validateSourceAssets() {
     "addon/chrome/content/models/darknoah99/DocLayout-YOLO-DocStructBench-onnx/config.json",
     "addon/chrome/content/models/darknoah99/DocLayout-YOLO-DocStructBench-onnx/preprocessor_config.json",
     "addon/manifest.json",
+    "LICENSE",
+    "UPSTREAM.md",
+    "THIRD_PARTY_NOTICES.md",
+    "SOURCE_CODE.md",
+    "docs/MODEL_CARD.md",
+    "model-manifest.json",
+    "release/release-config.json",
+    releaseContext.specFile,
     "src/features/gallery/figureGalleryView.ts",
     "src/features/latex-editor/latexEditorView.ts",
     "src/features/review/formulaReviewView.ts",
     "node_modules/@codemirror/language/LICENSE",
     "node_modules/@codemirror/legacy-modes/LICENSE",
+    "node_modules/@codemirror/state/LICENSE",
     "node_modules/@huggingface/transformers/LICENSE",
     "node_modules/codemirror/LICENSE",
     "node_modules/mupdf/LICENSE",
     "node_modules/katex/LICENSE",
+    "node_modules/zotero-plugin-toolkit/LICENSE",
+    "third_party/licenses/onnxruntime-MIT.txt",
     ...MUPDF_DIST_FILES.map((file) => `node_modules/mupdf/dist/${file}`),
     ...RUNTIME_DIST_FILES.map(
       (file) => `node_modules/@huggingface/transformers/dist/${file}`,
@@ -170,6 +201,64 @@ function validateSourceAssets() {
       `Embedded model integrity mismatch: size=${size}, sha256=${sha256}`,
     );
   }
+}
+
+function prepareReleaseAssets() {
+  const addonRoot = path.join(BUILD_DIR, "addon");
+  for (const [source, target] of [
+    ["LICENSE", "LICENSE"],
+    ["UPSTREAM.md", "UPSTREAM.md"],
+    ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"],
+    ["SOURCE_CODE.md", "SOURCE_CODE.md"],
+    ["docs/MODEL_CARD.md", "MODEL_CARD.md"],
+    ["model-manifest.json", "model-manifest.json"],
+  ]) {
+    copyFileSync(source, path.join(addonRoot, target));
+  }
+  writeFileSync(
+    path.join(addonRoot, "formula-forge-build.json"),
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        packageName: details.name,
+        version,
+        addonID: config.addonID,
+        addonName: config.addonName,
+        sourceCommit: gitMetadata.commit,
+        sourceTree: gitMetadata.tree,
+        sourceDateEpoch,
+        dirty: gitMetadata.dirty,
+        nodeVersion: process.versions.node,
+        canonicalNodeVersion: releaseContext.config.canonicalNodeVersion,
+        compatibilityNodeVersion:
+          releaseContext.config.compatibilityNodeVersion,
+        compatibility: {
+          zoteroMinVersion: releaseContext.config.zoteroMinVersion,
+          zoteroMaxVersion: releaseContext.config.zoteroMaxVersion,
+          releaseChannel: releaseContext.spec.channel,
+        },
+        distribution: {
+          updatePolicy: releaseContext.config.updatePolicy,
+          updateURL: config.updateURL,
+        },
+        archive: {
+          format: "zip",
+          compression: "deflate-raw-level-9-or-store",
+          zlibVersion: process.versions.zlib,
+        },
+        model: {
+          id: EMBEDDED_MODEL.id,
+          fileName: EMBEDDED_MODEL.fileName,
+          sha256: EMBEDDED_MODEL.sha256,
+          size: EMBEDDED_MODEL.size,
+          sourceRevision: modelManifest.sourceRevision,
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
 }
 
 function prepareRuntimeAssets() {
@@ -214,6 +303,24 @@ function prepareRuntimeAssets() {
     "node_modules/@codemirror/legacy-modes/LICENSE",
     path.join(codeMirrorTarget, "legacy-modes-LICENSE"),
   );
+  copyFileSync(
+    "node_modules/@codemirror/state/LICENSE",
+    path.join(codeMirrorTarget, "state-LICENSE"),
+  );
+
+  const thirdPartyTarget = path.join(
+    BUILD_DIR,
+    "addon/chrome/content/third-party",
+  );
+  clearFolder(thirdPartyTarget);
+  copyFileSync(
+    "third_party/licenses/onnxruntime-MIT.txt",
+    path.join(thirdPartyTarget, "onnxruntime-LICENSE"),
+  );
+  copyFileSync(
+    "node_modules/zotero-plugin-toolkit/LICENSE",
+    path.join(thirdPartyTarget, "zotero-plugin-toolkit-LICENSE"),
+  );
 }
 
 function removeLegacyAssets() {
@@ -233,11 +340,10 @@ function removeLegacyAssets() {
   }
 }
 
-function replacePlaceholders(buildTime) {
+function replacePlaceholders() {
   const replacements = {
     author,
-    buildTime,
-    buildTimestamp: String(Date.now()),
+    buildTimestamp: buildIdentifier,
     buildVersion: version,
     description,
     ...config,
@@ -257,16 +363,7 @@ function replacePlaceholders(buildTime) {
     from: Object.keys(replacements).map((key) => new RegExp(`__${key}__`, "g")),
     to: Object.values(replacements),
   });
-  configureManifestAutoUpdate();
   validateBuiltManifest();
-}
-
-function configureManifestAutoUpdate() {
-  if (!hasUpdateChannel) return;
-  const file = path.join(BUILD_DIR, "addon/manifest.json");
-  const manifest = JSON.parse(readFileSync(file, "utf8"));
-  manifest.applications.zotero.update_url = resolvedUpdateURL;
-  writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 }
 
 function validateBuiltManifest() {
@@ -355,51 +452,6 @@ function prepareLocaleFiles() {
       );
     }
   }
-}
-
-function prepareUpdateJson() {
-  const outputFile = isPreRelease ? "update-beta.json" : "update.json";
-  const updateLink = isPreRelease
-    ? config.updateLink.replace("/latest/download/", `/download/v${version}/`)
-    : config.updateLink;
-  const updateManifest = {
-    addons: {
-      [config.addonID]: {
-        updates: [
-          {
-            applications: {
-              zotero: {
-                strict_max_version: "10.0.*",
-                strict_min_version: "10.0",
-              },
-            },
-            update_link: updateLink,
-            version,
-          },
-        ],
-      },
-    },
-  };
-  writeFileSync(
-    outputFile,
-    `${JSON.stringify(updateManifest, null, 2)}\n`,
-    "utf8",
-  );
-  Logger.debug(`[Build] Prepared ${outputFile}`);
-}
-
-function removeDisabledUpdateManifests() {
-  for (const file of ["update.json", "update-beta.json"]) {
-    rmSync(file, { force: true });
-  }
-  Logger.debug(
-    "[Build] Published update channel is disabled; retaining the required inert manifest URL",
-  );
-}
-
-function resolveUpdateURL(updateURL) {
-  if (!isPreRelease || !updateURL.endsWith("update.json")) return updateURL;
-  return `${updateURL.slice(0, -"update.json".length)}update-beta.json`;
 }
 
 function isNonEmptyString(value) {

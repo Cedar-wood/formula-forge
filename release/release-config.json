@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "packageName": "formula-forge",
+  "gitIdentity": {
+    "name": "Formula Forge Maintainer",
+    "email": "formula-forge@local.invalid"
+  },
+  "addonID": "formulaforge@formula-forge.invalid",
+  "addonName": "Formula Forge",
+  "canonicalNodeVersion": "24.20.0",
+  "compatibilityNodeVersion": "22.23.2",
+  "tagPrefix": "v",
+  "immutableBaseRefs": [
+    {
+      "ref": "refs/tags/upstream/zotero-figure-1.0.1",
+      "tagObject": "5d83e86430260e2939e1b8028e9cbcee19049843",
+      "targetCommit": "4f4252cc4f4e246a9aa3ca543ba1f4122b354c69"
+    },
+    {
+      "ref": "refs/tags/baseline/formula-forge-0.1.0-beta.10",
+      "tagObject": "4716826704786345a124ae7d18f9970f89ebabe4",
+      "targetCommit": "a350e2b68630529977976839d081c61672f32ff2"
+    }
+  ],
+  "artifactStem": "formula-forge",
+  "artifactNames": {
+    "xpi": "formula-forge-{version}.xpi",
+    "source": "formula-forge-{version}-source.zip",
+    "checksums": "SHA256SUMS.txt",
+    "manifest": "RELEASE-MANIFEST.json",
+    "completion": "RECORD-COMPLETE.json"
+  },
+  "deterministicZip": {
+    "entryOrder": "lexical-posix-path",
+    "timestampSource": "SOURCE_DATE_EPOCH",
+    "fileMode": "0644",
+    "compression": "deflate-raw-or-store-if-smaller",
+    "compressionLevel": 9,
+    "memoryLevel": 9,
+    "zip64": false,
+    "symlinks": "reject"
+  },
+  "buildXpi": "build/formula-forge.xpi",
+  "candidateDirectory": "../local-releases/formula-forge/.candidates",
+  "releaseRecordRoot": "../local-releases/formula-forge",
+  "artifactDirectoryName": "artifacts",
+  "historyDirectoryName": "history",
+  "recordCompleteFile": "RECORD-COMPLETE.json",
+  "indexFile": "INDEX.json",
+  "versionSpecDirectory": "release/versions",
+  "windowsReportTemplate": "release/templates/windows-test-report-v1.json",
+  "bundleSuffix": "windows-preview",
+  "updatePolicy": "manual-only",
+  "updateURL": "https://formula-forge.invalid/update.json",
+  "zoteroMinVersion": "10.0",
+  "zoteroMaxVersion": "10.0.*",
+  "securityRules": {
+    "completedReleaseOverwrite": "reject",
+    "forceTag": "reject",
+    "credentialCanaryHitsRequired": 0,
+    "scanAllGitRefs": true,
+    "scanNestedArchives": true,
+    "requiredZoteroCanaryRoots": [
+      "FORMULA_FORGE_ZOTERO_PROFILE_ROOT",
+      "FORMULA_FORGE_ZOTERO_DATA_ROOT"
+    ],
+    "canaryIdentity": "sha256-domain-separated-v1",
+    "automaticUpdateManifest": "forbid",
+    "sourceArchive": "git-archive-tag-only"
+  },
+  "requiredXpiFiles": [
+    "LICENSE",
+    "UPSTREAM.md",
+    "THIRD_PARTY_NOTICES.md",
+    "SOURCE_CODE.md",
+    "MODEL_CARD.md",
+    "model-manifest.json",
+    "formula-forge-build.json",
+    "manifest.json",
+    "chrome/content/third-party/onnxruntime-LICENSE",
+    "chrome/content/third-party/zotero-plugin-toolkit-LICENSE",
+    "chrome/content/codemirror/state-LICENSE"
+  ]
+}

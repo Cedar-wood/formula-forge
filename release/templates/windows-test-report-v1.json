@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "candidateID": "__CANDIDATE_ID__",
+  "version": "__VERSION__",
+  "expectedTag": "__TAG__",
+  "sourceCommit": "__SOURCE_COMMIT__",
+  "sourceTree": "__SOURCE_TREE__",
+  "xpiFile": "__XPI_FILE__",
+  "xpiSha256": "__XPI_SHA256__",
+  "createdAt": "__CREATED_AT__",
+  "matrixRun": 1,
+  "completedAt": null,
+  "tester": null,
+  "verdict": "pending",
+  "p0Open": null,
+  "p1RegressionsOpen": null,
+  "credentialCanaryHits": null,
+  "credentialCanaryID": "__CREDENTIAL_CANARY_ID__",
+  "credentialCanaryEvidence": "",
+  "dataLossObserved": null,
+  "approvalRollbackObserved": null,
+  "permanentlyStuckTasksObserved": null,
+  "environments": [
+    {
+      "osVersion": "Windows 10",
+      "osBuild": null,
+      "architecture": "x64",
+      "zoteroTrack": "minimum-10.0.0",
+      "zoteroVersion": "10.0.0",
+      "hardware": null,
+      "sourceCommit": "__SOURCE_COMMIT__",
+      "sourceTree": "__SOURCE_TREE__",
+      "xpiSha256": "__XPI_SHA256__",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "osVersion": "Windows 10",
+      "osBuild": null,
+      "architecture": "x64",
+      "zoteroTrack": "latest-10.0.x",
+      "zoteroVersion": null,
+      "hardware": null,
+      "sourceCommit": "__SOURCE_COMMIT__",
+      "sourceTree": "__SOURCE_TREE__",
+      "xpiSha256": "__XPI_SHA256__",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "osVersion": "Windows 11",
+      "osBuild": null,
+      "architecture": "x64",
+      "zoteroTrack": "minimum-10.0.0",
+      "zoteroVersion": "10.0.0",
+      "hardware": null,
+      "sourceCommit": "__SOURCE_COMMIT__",
+      "sourceTree": "__SOURCE_TREE__",
+      "xpiSha256": "__XPI_SHA256__",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "osVersion": "Windows 11",
+      "osBuild": null,
+      "architecture": "x64",
+      "zoteroTrack": "latest-10.0.x",
+      "zoteroVersion": null,
+      "hardware": null,
+      "sourceCommit": "__SOURCE_COMMIT__",
+      "sourceTree": "__SOURCE_TREE__",
+      "xpiSha256": "__XPI_SHA256__",
+      "status": "pending",
+      "evidence": ""
+    }
+  ],
+  "checks": [
+    {
+      "id": "installation-and-lifecycle",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "reader-20-open-close-cycles",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "analysis-cancel-reanalysis-10-cycles",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "gallery-review-overlap",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "migration-and-filesystem-faults",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "large-library-and-display-scaling",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "credential-restart-and-canary",
+      "status": "pending",
+      "evidence": ""
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 {
-  "name": "zotero-figure",
+  "name": "formula-forge",
   "version": "0.1.0-beta.10",
+  "private": true,
   "description": "Formula Forge: multi-model formula review and local figure extraction for Zotero 10 PDFs",
   "config": {
     "addonName": "Formula Forge",
@@ -16,6 +17,8 @@
     "start": "node scripts/server.mjs",
     "build": "node scripts/build.mjs production",
     "build:check": "node scripts/check-build.mjs",
+    "xpi:check": "node scripts/check-xpi.mjs",
+    "release:scan-canary": "node scripts/credential-canary-scan.mjs",
     "build:dev": "node scripts/build.mjs development",
     "benchmark:models": "node scripts/benchmark-layout-models.mjs",
     "check:scripts": "node scripts/check-scripts.mjs",
@@ -29,17 +32,23 @@
     "typecheck": "tsc --noEmit --pretty false",
     "test": "node scripts/run-tests.mjs",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run check:scripts && npm run build:check",
-    "release": "release-it --only-version --preReleaseId=beta",
+    "release": "node scripts/release-disabled.mjs",
+    "release:verify": "node scripts/release-verify.mjs",
+    "release:candidate": "node scripts/release-candidate.mjs",
+    "release:bundle": "node scripts/release-bundle.mjs",
+    "release:tag": "node scripts/release-tag.mjs",
+    "release:backup": "node scripts/release-backup.mjs",
     "update-deps": "npm update --save"
   },
   "author": "Polygon and Formula Forge contributors",
   "license": "AGPL-3.0-or-later",
   "engines": {
-    "node": ">=20.10"
+    "node": ">=22"
   },
   "dependencies": {
     "@codemirror/language": "^6.12.4",
     "@codemirror/legacy-modes": "^6.5.3",
+    "@codemirror/state": "^6.7.1",
     "@huggingface/transformers": "^3.8.1",
     "codemirror": "^6.0.2",
     "katex": "^0.16.22",
@@ -58,7 +67,6 @@
     "eslint-config-prettier": "^9.1.0",
     "onnxruntime-web": "1.22.0-dev.20250409-89f8206ba4",
     "prettier": "^3.1.1",
-    "release-it": "^17.0.1",
     "replace-in-file": "^7.0.2",
     "typescript": "5.3.3",
     "zotero-types": "^3.0.1"

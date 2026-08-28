@@ -51,7 +51,7 @@ const requiredInputs = [
   "src/platform/zotero/mainTab.ts",
   "src/platform/zotero/formulaReview.ts",
   "src/platform/zotero/galleryExport.ts",
-  "src/platform/zotero/readerSidebarBridge.ts",
+  "src/platform/zotero/readerHostAdapter.ts",
   "src/platform/zotero/annotations.ts",
   "src/platform/zotero/attachmentFile.ts",
   "src/services/figureOutputService.ts",
@@ -92,6 +92,16 @@ for (const output of [
 }
 
 const requiredAssets = [
+  "LICENSE",
+  "UPSTREAM.md",
+  "THIRD_PARTY_NOTICES.md",
+  "SOURCE_CODE.md",
+  "docs/MODEL_CARD.md",
+  "model-manifest.json",
+  "release/release-config.json",
+  "release/versions/0.1.0-beta.10.json",
+  "release/versions/0.1.0-beta.11.json",
+  "release/templates/windows-test-report-v1.json",
   "addon/chrome/content/figure-sidebar.css",
   "addon/chrome/content/gallery/gallery.css",
   "addon/chrome/content/gallery/index.html",
@@ -111,6 +121,8 @@ const requiredAssets = [
   "node_modules/mupdf/dist/mupdf-wasm.wasm",
   "node_modules/mupdf/dist/mupdf.js",
   "node_modules/katex/LICENSE",
+  "node_modules/zotero-plugin-toolkit/LICENSE",
+  "third_party/licenses/onnxruntime-MIT.txt",
 ];
 for (const asset of requiredAssets) {
   if (!existsSync(asset))
@@ -163,6 +175,59 @@ function validateZotero10Manifest(file) {
 }
 
 function validatePluginIdentity() {
+  const releaseConfig = JSON.parse(
+    readFileSync("release/release-config.json", "utf8"),
+  );
+  const versionSpec = JSON.parse(
+    readFileSync(`release/versions/${details.version}.json`, "utf8"),
+  );
+  if (details.name !== "formula-forge" || details.private !== true) {
+    throw new Error("Root package must be private and named formula-forge");
+  }
+  if (details.engines?.node !== ">=22") {
+    throw new Error("Root package must require Node >=22");
+  }
+  if (
+    releaseConfig.canonicalNodeVersion !== "24.20.0" ||
+    releaseConfig.compatibilityNodeVersion !== "22.23.2"
+  ) {
+    throw new Error("Release runtimes must be exact Node 24.20.0 and 22.23.2");
+  }
+  if (
+    releaseConfig.releaseRecordRoot !== "../local-releases/formula-forge" ||
+    releaseConfig.candidateDirectory !==
+      "../local-releases/formula-forge/.candidates"
+  ) {
+    throw new Error(
+      "Release and candidate records must remain outside the repository",
+    );
+  }
+  if (
+    releaseConfig.windowsReportTemplate !==
+      "release/templates/windows-test-report-v1.json" ||
+    versionSpec.version !== details.version
+  ) {
+    throw new Error(
+      "Release metadata must resolve through versioned specs/templates",
+    );
+  }
+  if (
+    details.devDependencies?.["release-it"] ||
+    details.scripts?.release?.includes("release-it")
+  ) {
+    throw new Error("release-it must not participate in local-only releases");
+  }
+  for (const script of [
+    "release:scan-canary",
+    "release:verify",
+    "release:candidate",
+    "release:bundle",
+    "release:tag",
+    "release:backup",
+  ]) {
+    if (!details.scripts?.[script])
+      throw new Error(`package.json is missing ${script}`);
+  }
   const expected = {
     addonID: "formulaforge@formula-forge.invalid",
     addonInstance: "FormulaForge",

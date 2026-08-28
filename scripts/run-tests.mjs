@@ -6,7 +6,7 @@ import path from "path";
 
 const sourceDirectory = "tests";
 const outputDirectory = mkdtempSync(
-  path.join(tmpdir(), "zotero-figure-tests-"),
+  path.join(tmpdir(), "formula-forge-tests-"),
 );
 
 function findTests(directory) {
@@ -30,7 +30,7 @@ try {
     packages: "external",
     platform: "node",
     sourcemap: "inline",
-    target: "node20",
+    target: "node22",
   });
 
   const compiledTests = testFiles.map((file) =>

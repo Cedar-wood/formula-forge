@@ -4,7 +4,6 @@ import * as path from "node:path";
 import test from "node:test";
 
 const documents = [
-  "AGENTS.md",
   "README.md",
   "docs/ARCHITECTURE.md",
   "docs/KNOWN_LIMITATIONS.md",

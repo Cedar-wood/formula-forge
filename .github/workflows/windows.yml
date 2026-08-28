@@ -1,0 +1,49 @@
+name: Windows release gates
+
+# This workflow is intentionally manual while Formula Forge has no public
+# release remote or automatic update channel.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plugin-gates:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22.23.2", "24.20.0"]
+
+    env:
+      FORMULA_FORGE_CREDENTIAL_CANARY: >-
+        ff-ci-canary-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.node-version }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Enforce the local-only release topology
+        run: git remote remove origin
+
+      - name: Select Node ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run repository gates
+        run: npm run check
+
+      - name: Build and inspect the actual XPI
+        run: npm run build && npm run xpi:check
+
+      # Formal local release verification is intentionally not run here. It
+      # requires real, distinct Zotero profile and data roots from the Windows
+      # machine used for the manual release matrix.

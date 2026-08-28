@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Stabilize Formula Forge for the Windows/Zotero 10 release baseline without
+  changing the plugin ID, persistent namespaces, result schema, or manual-only
+  update policy.
+- Establish auditable upstream attribution, third-party and model notices, and
+  deterministic local release verification and bundle records.
+- Add exact Node 22.23.2/24.20.0 gates, clean double-checkout builds, credential
+  canary scanning, immutable candidate/history records, and restorable Git
+  bundles for the local-only Windows release protocol.
+
 ## 0.1.0-beta.10
 
 - Add scalable document/PDF search to the Figure Library and Formula Review navigator, including author, year, page, original formula number, and LaTeX matching with automatic path expansion.

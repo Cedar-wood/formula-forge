@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "version": "0.1.0-beta.11",
+  "expectedTag": "v0.1.0-beta.11",
+  "versionSource": "package.json",
+  "releaseEligible": true,
+  "historicalReleaseTags": [],
+  "allowedAbandonedTags": [],
+  "channel": "windows-test-preview",
+  "supportedPlatforms": ["windows-10-x64", "windows-11-x64"],
+  "zoteroMatrix": ["10.0.0", "latest-10.0.x"],
+  "minimumZoteroVersion": "10.0.0",
+  "latestZoteroVersion": "10.0.1",
+  "latestZoteroVersionVerifiedAt": "2026-08-28",
+  "latestZoteroVersionSource": "https://www.zotero.org/support/changelog",
+  "manualInstallationOnly": true,
+  "resultSchemaVersion": 7,
+  "requiredWindowsMatrixRuns": 1,
+  "rcPromotionRegressionRoundsRequired": 2,
+  "releaseCriteria": {
+    "p0Open": 0,
+    "p1RegressionsOpen": 0,
+    "credentialCanaryHits": 0,
+    "dataLossObserved": false,
+    "approvalRollbackObserved": false,
+    "permanentlyStuckTasksObserved": false
+  }
+}
