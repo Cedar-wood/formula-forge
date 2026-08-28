@@ -12,6 +12,9 @@
 - Add exact Node 22.23.2/24.20.0 gates, clean double-checkout builds, credential
   canary scanning, immutable candidate/history records, and restorable Git
   bundles for the local-only Windows release protocol.
+- Keep the Figure Library document navigator and its search field visible when
+  a search or filter has no matches, while preserving the full-page state for a
+  genuinely empty library.
 
 ## 0.1.0-beta.10
 
