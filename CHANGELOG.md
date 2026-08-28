@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0-beta.11
+
 - Stabilize Formula Forge for the Windows/Zotero 10 release baseline without
   changing the plugin ID, persistent namespaces, result schema, or manual-only
   update policy.

@@ -1,6 +1,6 @@
 {
   "name": "formula-forge",
-  "version": "0.1.0-beta.10",
+  "version": "0.1.0-beta.11",
   "private": true,
   "description": "Formula Forge: multi-model formula review and local figure extraction for Zotero 10 PDFs",
   "config": {
