@@ -15,6 +15,7 @@ import {
   type AnnotationTarget,
 } from "../../platform/zotero/annotations";
 import type { PdfReader } from "../../platform/zotero/reader";
+import { readerHostAdapter } from "../../platform/zotero/readerHostAdapter";
 import {
   isCancellationError,
   OperationCancelledError,
@@ -220,10 +221,14 @@ export class LayoutAnalyzer {
     progress: AnalysisProgress,
     options: AnalysisOptions = {},
   ): Promise<AnalysisSummary> {
-    return this.analyzeAttachment(reader._item, progress, {
-      ...options,
-      annotationReader: options.annotationReader ?? reader,
-    });
+    return this.analyzeAttachment(
+      readerHostAdapter.requireAttachment(reader),
+      progress,
+      {
+        ...options,
+        annotationReader: options.annotationReader ?? reader,
+      },
+    );
   }
 
   public async analyzeAttachment(

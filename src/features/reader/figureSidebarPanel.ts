@@ -18,6 +18,11 @@ import {
 import { getString } from "../../utils/locale";
 import { renderLatex } from "../../utils/renderLatex";
 import type { PdfReader } from "../../platform/zotero/reader";
+import {
+  readerHostAdapter,
+  type ReaderHostAdapter,
+  type ReaderSidebarLease,
+} from "../../platform/zotero/readerHostAdapter";
 import { createDocumentBlobURL } from "../../platform/zotero/browserGlobals";
 import type { FormulaLatexEditSnapshot } from "../../services/formula/formulaLatexCoordinator";
 import type {
@@ -110,6 +115,7 @@ export interface FigureSidebarPanelOptions {
   onSyncAnnotations(): Promise<void>;
   ownerWindow: Window;
   reader: PdfReader;
+  readerHost?: ReaderHostAdapter;
 }
 
 type MenuPopup = XUL.MenuPopup & {
@@ -122,8 +128,6 @@ type MenuPopup = XUL.MenuPopup & {
     attributesOverride: boolean,
   ): void;
 };
-
-type NativeSidebarView = "annotations" | "outline" | "thumbnails";
 
 interface PinnedCardResultSnapshot {
   displayComment: string;
@@ -158,7 +162,7 @@ export class FigureSidebarPanel {
   private mountedSidebar?: Element;
   private panel?: HTMLDivElement;
   private panelContent?: HTMLDivElement;
-  private previousSidebarView: NativeSidebarView = "annotations";
+  private sidebarLease?: ReaderSidebarLease;
   private pdfTranslateAvailable?: boolean;
   private results?: readonly StoredFigureResult[];
   private loadingResults = false;
@@ -209,6 +213,7 @@ export class FigureSidebarPanel {
       return;
     }
     if (target.matches("#viewThumbnail, #viewAnnotations, #viewOutline")) {
+      this.releaseSidebarLease();
       this.active = false;
       this.reconcile();
     }
@@ -222,12 +227,13 @@ export class FigureSidebarPanel {
     event.preventDefault();
     event.stopImmediatePropagation();
     this.active = true;
-    try {
-      this.setInternalSidebarView("formulaforge");
-    } catch (error) {
-      // Zotero may reject unknown private sidebar view names. The injected
-      // wrapper can still be shown directly when that happens.
-      Zotero.logError(toError(error));
+    if (!this.sidebarLease?.active) {
+      const lease = this.readerHost.acquireSidebarLease(
+        this.options.reader,
+        "formulaforge",
+      );
+      if (lease.active) this.sidebarLease = lease;
+      else if (lease.error) Zotero.logError(lease.error);
     }
     this.reconcile();
   }
@@ -331,13 +337,7 @@ export class FigureSidebarPanel {
     this.translationRequestID++;
     this.expandedComments.clear();
     this.translatedComments.clear();
-    if (this.active) {
-      try {
-        this.setInternalSidebarView(this.previousSidebarView);
-      } catch (error) {
-        Zotero.logError(toError(error));
-      }
-    }
+    this.releaseSidebarLease();
     this.active = false;
     try {
       this.detachDocument();
@@ -2341,16 +2341,14 @@ export class FigureSidebarPanel {
     (document.head ?? document.documentElement).append(style);
   }
 
-  private setInternalSidebarView(view: string): void {
-    const internalReader = this.options.reader._internalReader as unknown as {
-      _state?: { sidebarView?: string };
-      setSidebarView?: (view: string) => void;
-    };
-    if (view === "formulaforge") {
-      const current = internalReader._state?.sidebarView;
-      if (isNativeSidebarView(current)) this.previousSidebarView = current;
-    }
-    internalReader.setSidebarView?.(view);
+  private get readerHost(): ReaderHostAdapter {
+    return this.options.readerHost ?? readerHostAdapter;
+  }
+
+  private releaseSidebarLease(): void {
+    const error = this.sidebarLease?.release();
+    this.sidebarLease = undefined;
+    if (error) Zotero.logError(error);
   }
 
   private scheduleSidebarProbe(immediate = false): void {
@@ -2378,12 +2376,6 @@ export class FigureSidebarPanel {
       immediate ? 0 : 500,
     );
   }
-}
-
-function isNativeSidebarView(
-  view: string | undefined,
-): view is NativeSidebarView {
-  return view === "annotations" || view === "outline" || view === "thumbnails";
 }
 
 function pinnedCardSnapshotsMatch(

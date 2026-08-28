@@ -5,45 +5,25 @@ import {
 import { createZoteroClipboardAdapter } from "./clipboard";
 import { createZoteroSaveFileAdapter } from "./filePicker";
 import type { PdfReader } from "./reader";
+import {
+  readerHostAdapter,
+  type ReaderHostAnnotationData,
+  type ReaderHostAnnotationManager,
+} from "./readerHostAdapter";
 
-export interface ReaderAnnotationData {
-  authorName?: string;
-  comment?: string;
-  id: string;
-  image?: string;
-  _hidden?: boolean;
-  pageLabel?: string;
-  position?: {
-    pageIndex: number;
-    rects?: number[][];
-  };
-  readOnly?: boolean;
-  tags: Array<{ color?: string; name?: string; tag?: string }>;
-  type: string;
-}
-
-export interface ReaderAnnotationManagerCompat {
-  _annotations: ReaderAnnotationData[];
-  _filter: {
-    authors: string[];
-    colors: string[];
-    query: string;
-    tags: string[];
-  };
-  render(): void;
-}
+export type ReaderAnnotationData = ReaderHostAnnotationData;
+export type ReaderAnnotationManagerCompat = ReaderHostAnnotationManager;
 
 export function getReaderAnnotationManager(
   reader: PdfReader,
 ): ReaderAnnotationManagerCompat {
-  return reader._internalReader
-    ._annotationManager as unknown as ReaderAnnotationManagerCompat;
+  return readerHostAdapter.requireAnnotationManager(reader);
 }
 
 export function getReaderAnnotations(
   reader: PdfReader,
 ): readonly ReaderAnnotationData[] {
-  return Array.from(getReaderAnnotationManager(reader)._annotations);
+  return readerHostAdapter.getAnnotations(reader);
 }
 
 export function getGeneratedReaderAnnotations(
@@ -91,7 +71,7 @@ export async function navigateToReaderAnnotation(
   annotation: ReaderAnnotationData,
 ): Promise<void> {
   if (!annotation.position) return;
-  await reader.navigate({ position: annotation.position });
+  await readerHostAdapter.navigate(reader, { position: annotation.position });
 }
 
 function decodePngDataURL(source: string): Uint8Array {

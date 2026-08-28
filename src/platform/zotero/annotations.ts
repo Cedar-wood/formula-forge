@@ -6,6 +6,7 @@ import {
 import type { AnnotationCandidate, Rect } from "../../domain/layout";
 import { throwIfAborted } from "../../utils/cancellation";
 import type { PdfReader } from "./reader";
+import { readerHostAdapter } from "./readerHostAdapter";
 
 export const GENERATED_ANNOTATION_AUTHOR = "formulaforge";
 
@@ -297,8 +298,10 @@ async function appendMissingAnnotations(
 }
 
 function getAnnotationAttachment(target: AnnotationTarget): Zotero.Item {
-  const readerItem = (target as Partial<PdfReader>)._item;
-  return readerItem ?? (target as Zotero.Item);
+  return (
+    readerHostAdapter.getAttachment(target as PdfReader) ??
+    (target as Zotero.Item)
+  );
 }
 
 function annotationSetsMatch(

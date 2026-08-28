@@ -18,11 +18,10 @@ import {
 import { getReaderImageCropDataURL } from "../../platform/zotero/readerImageRenderer";
 import type { PdfReader } from "../../platform/zotero/reader";
 import {
-  isReaderOwnedByWindow,
-  probeExistingPdfReaderDocuments,
-  registerReaderToolbarListener,
+  readerHostAdapter,
+  type ReaderHostAdapter,
   type ReaderToolbarRegistration,
-} from "../../platform/zotero/readerSidebarBridge";
+} from "../../platform/zotero/readerHostAdapter";
 import { FigureOutputService } from "../../services/figureOutputService";
 import {
   FormulaLatexCoordinator,
@@ -56,6 +55,7 @@ export class FigureReaderController {
   private readonly layoutAnalyzer: LayoutAnalyzer;
   private readonly outputService: FigureOutputService;
   private readonly openFormulaReview?: (entryID: string) => void;
+  private readonly readerHost: ReaderHostAdapter;
   private readonly formulaLatex: FormulaLatexCoordinator;
   private readonly ownsFormulaLatex: boolean;
   private readonly unsubscribeFormulaLatex: () => void;
@@ -80,6 +80,7 @@ export class FigureReaderController {
       formulaLatex?: FormulaLatexCoordinator;
       layoutAnalyzer: LayoutAnalyzer;
       openFormulaReview?: (entryID: string) => void;
+      readerHost?: ReaderHostAdapter;
       resultStore: FigureResultStore;
     },
   ) {
@@ -90,6 +91,7 @@ export class FigureReaderController {
       dependencies?.formulaLatex ??
       new FormulaLatexCoordinator(this.resultStore);
     this.openFormulaReview = dependencies?.openFormulaReview;
+    this.readerHost = dependencies?.readerHost ?? readerHostAdapter;
     this.ownsFormulaLatex = dependencies?.formulaLatex === undefined;
     this.unsubscribeFormulaLatex = this.formulaLatex.subscribe((update) =>
       this.handleFormulaLatexUpdate(update),
@@ -101,7 +103,7 @@ export class FigureReaderController {
   public start(): void {
     if (this.started) return;
     this.started = true;
-    this.readerToolbarRegistration = registerReaderToolbarListener(
+    this.readerToolbarRegistration = this.readerHost.registerToolbarListener(
       this.renderReaderHandler,
       config.addonID,
     );
@@ -120,9 +122,10 @@ export class FigureReaderController {
     attachmentKey: string,
   ): void {
     for (const [reader, panel] of this.sidebarPanels) {
+      const attachment = this.readerHost.getAttachment(reader);
       if (
-        reader._item.libraryID === libraryID &&
-        reader._item.key === attachmentKey
+        attachment?.libraryID === libraryID &&
+        attachment.key === attachmentKey
       ) {
         panel.reloadResults();
       }
@@ -165,6 +168,13 @@ export class FigureReaderController {
 
   private async runAnalysis(reader: PdfReader): Promise<void> {
     if (this.activeAnalyses.has(reader)) return;
+    const attachment = this.readerHost.getAttachment(reader);
+    if (!attachment) {
+      Zotero.logError(
+        new Error("Zotero Reader attachment access is unavailable"),
+      );
+      return;
+    }
     const controller = new this.win.AbortController();
     this.activeAnalyses.set(reader, controller);
     this.refreshSidebarControls(reader);
@@ -177,7 +187,7 @@ export class FigureReaderController {
     const startedAt = Date.now();
     try {
       const summary = await this.layoutAnalyzer.analyzeAttachment(
-        reader._item,
+        attachment,
         {
           update: (text, progress) => {
             latestProgress = progress;
@@ -225,7 +235,7 @@ export class FigureReaderController {
       );
     } finally {
       this.activeAnalyses.delete(reader);
-      this.formulaLatex.recognizeAttachment(reader._item);
+      this.formulaLatex.recognizeAttachment(attachment);
       this.refreshSidebarControls(reader);
       this.reloadSidebarResults(reader);
     }
@@ -239,14 +249,14 @@ export class FigureReaderController {
     reader: PdfReader,
     results: readonly StoredFigureResult[],
   ): Promise<void> {
-    await this.createNoteFromResults(reader._item, results);
+    await this.createNoteFromResults(this.requireAttachment(reader), results);
   }
 
   private async addResultToNote(
     reader: PdfReader,
     result: StoredFigureResult,
   ): Promise<void> {
-    await this.createNoteFromResults(reader._item, [result]);
+    await this.createNoteFromResults(this.requireAttachment(reader), [result]);
   }
 
   private async syncResultsToAnnotations(reader: PdfReader): Promise<void> {
@@ -258,7 +268,7 @@ export class FigureReaderController {
     try {
       const { created, removed, skipped } =
         await this.outputService.syncStoredResultsToAnnotations(
-          reader._item,
+          this.requireAttachment(reader),
           mode,
         );
       popup
@@ -304,7 +314,7 @@ export class FigureReaderController {
   }
 
   private async clearResults(reader: PdfReader): Promise<void> {
-    await this.resultStore.clear(reader._item);
+    await this.resultStore.clear(this.requireAttachment(reader));
   }
 
   private async removeResult(
@@ -312,9 +322,10 @@ export class FigureReaderController {
     result: StoredFigureResult,
   ): Promise<void> {
     if (!this.win.confirm(getString("confirm-remove-one"))) return;
-    await this.resultStore.remove(reader._item, result.id);
+    const attachment = this.requireAttachment(reader);
+    await this.resultStore.remove(attachment, result.id);
     try {
-      await removeGeneratedAnnotationForCandidate(reader._item, result);
+      await removeGeneratedAnnotationForCandidate(attachment, result);
     } finally {
       this.reloadSidebarResults(reader);
     }
@@ -325,14 +336,15 @@ export class FigureReaderController {
     result: StoredFigureResult,
     comment: string,
   ): Promise<StoredFigureResult | undefined> {
+    const attachment = this.requireAttachment(reader);
     const updated = await this.resultStore.updateComment(
-      reader._item,
+      attachment,
       result.id,
       comment,
     );
     if (!updated) return undefined;
     try {
-      await updateGeneratedAnnotationCommentForCandidate(reader._item, updated);
+      await updateGeneratedAnnotationCommentForCandidate(attachment, updated);
     } catch (error) {
       Zotero.logError(toError(error));
     }
@@ -350,7 +362,7 @@ export class FigureReaderController {
     rect: [number, number, number, number];
   }> {
     const preview = await this.layoutAnalyzer.createResultCorrectionPreview(
-      reader._item,
+      this.requireAttachment(reader),
       result,
       signal,
     );
@@ -370,8 +382,9 @@ export class FigureReaderController {
   ): Promise<StoredFigureResult | undefined> {
     const popup = this.createProgress(getString("progress-correct-region"));
     try {
+      const attachment = this.requireAttachment(reader);
       const updated = await this.layoutAnalyzer.correctResultRegion(
-        reader._item,
+        attachment,
         result,
         rect,
         signal,
@@ -382,7 +395,7 @@ export class FigureReaderController {
       }
       try {
         await updateGeneratedAnnotationPositionForCandidate(
-          reader._item,
+          attachment,
           result,
           updated,
         );
@@ -395,7 +408,7 @@ export class FigureReaderController {
           type: "success",
         })
         .startCloseTimer(1_000);
-      this.formulaLatex.publish(reader._item, updated);
+      this.formulaLatex.publish(attachment, updated);
       return updated;
     } catch (error) {
       if (signal.aborted || isCancellationError(error)) {
@@ -435,7 +448,7 @@ export class FigureReaderController {
     result: StoredFigureResult,
   ): Promise<boolean> {
     const formulaCase = await this.resultStore.readFormulaCase(
-      reader._item,
+      this.requireAttachment(reader),
       result.id,
     );
     return (
@@ -457,7 +470,11 @@ export class FigureReaderController {
     force = false,
   ): Promise<StoredFigureResult> {
     try {
-      return await this.formulaLatex.recognize(reader._item, result, { force });
+      return await this.formulaLatex.recognize(
+        this.requireAttachment(reader),
+        result,
+        { force },
+      );
     } catch (error) {
       if (isCancellationError(error)) throw error;
       throw this.localizeFormulaLatexError(error);
@@ -469,14 +486,22 @@ export class FigureReaderController {
     edit: FormulaLatexEditSnapshot,
     latex: string,
   ): Promise<StoredFigureResult | undefined> {
-    return this.formulaLatex.update(reader._item, edit.result.id, latex, edit);
+    return this.formulaLatex.update(
+      this.requireAttachment(reader),
+      edit.result.id,
+      latex,
+      edit,
+    );
   }
 
   private async prepareResultLatexEdit(
     reader: PdfReader,
     result: StoredFigureResult,
   ): Promise<FormulaLatexEditSnapshot | undefined> {
-    return this.formulaLatex.prepareEdit(reader._item, result.id);
+    return this.formulaLatex.prepareEdit(
+      this.requireAttachment(reader),
+      result.id,
+    );
   }
 
   private localizeFormulaLatexError(value: unknown): Error {
@@ -544,22 +569,23 @@ export class FigureReaderController {
   }
 
   private registerReader(reader: PdfReader, doc: Document): void {
+    const attachment = this.requireAttachment(reader);
     this.registerReaderDocument(reader, doc);
     let panel = this.sidebarPanels.get(reader);
     if (!panel) {
       panel = new FigureSidebarPanel({
         getCachedTranslations: (contextKey) =>
-          this.resultStore.getCachedTranslations(reader._item, contextKey),
+          this.resultStore.getCachedTranslations(attachment, contextKey),
         getFormulaCaseStatuses: (results) =>
           this.getFormulaCaseStatuses(reader, results),
-        getResults: () => this.resultStore.list(reader._item),
+        getResults: () => this.resultStore.list(attachment),
         isAnalyzing: () => this.activeAnalyses.has(reader),
         onAddAllToNote: (results) => this.addAllToNote(reader, results),
         onAddToNote: (result) => this.addResultToNote(reader, result),
         onAnalyze: () => this.runAnalysis(reader),
         onCancelAnalysis: () => this.cancelAnalysis(reader),
         onCacheTranslations: (contextKey, updates) =>
-          this.resultStore.saveTranslations(reader._item, contextKey, updates),
+          this.resultStore.saveTranslations(attachment, contextKey, updates),
         onClear: () => this.clearResults(reader),
         onCopyImage: (result) => this.copyResultImage(reader, result),
         onConfirmLatexCopy: (result) =>
@@ -573,13 +599,13 @@ export class FigureReaderController {
         onGoToPage: (result) => this.navigateToResult(reader, result),
         onOpenFormulaReview: (result) =>
           this.openFormulaReview?.(
-            `${reader._item.libraryID}:${reader._item.key}:${result.id}`,
+            `${attachment.libraryID}:${attachment.key}:${result.id}`,
           ),
         onRemove: (result) => this.removeResult(reader, result),
         onRerecognizeLatex: (result) =>
           this.rerecognizeResultLatex(reader, result),
         onResultsDisplayed: () =>
-          this.formulaLatex.recognizeAttachment(reader._item),
+          this.formulaLatex.recognizeAttachment(attachment),
         onPrepareCorrection: (result, signal) =>
           this.prepareResultCorrection(reader, result, signal),
         onPrepareLatexEdit: (result) =>
@@ -588,6 +614,7 @@ export class FigureReaderController {
         onSyncAnnotations: () => this.syncResultsToAnnotations(reader),
         ownerWindow: this.win,
         reader,
+        readerHost: this.readerHost,
       });
       this.sidebarPanels.set(reader, panel);
     }
@@ -614,7 +641,7 @@ export class FigureReaderController {
         .map(async (result) => {
           try {
             const formulaCase = await this.resultStore.readFormulaCase(
-              reader._item,
+              this.requireAttachment(reader),
               result.id,
             );
             if (formulaCase) statuses.set(result.id, formulaCase.status);
@@ -628,9 +655,10 @@ export class FigureReaderController {
 
   private handleFormulaLatexUpdate(update: FormulaLatexUpdate): void {
     for (const [reader, panel] of this.sidebarPanels) {
+      const attachment = this.readerHost.getAttachment(reader);
       if (
-        reader._item.libraryID === update.libraryID &&
-        reader._item.key === update.attachmentKey
+        attachment?.libraryID === update.libraryID &&
+        attachment.key === update.attachmentKey
       ) {
         panel.updateFormulaLatex(update.result);
       }
@@ -667,7 +695,7 @@ export class FigureReaderController {
   private hydrateExistingReaders(attempt = 0): void {
     this.hydrateTimeoutID = undefined;
     if (!this.started) return;
-    const probe = probeExistingPdfReaderDocuments(this.win);
+    const probe = this.readerHost.probeExistingPdfReaderDocuments(this.win);
     if (!probe.available) {
       if (probe.error) Zotero.logError(probe.error);
       return;
@@ -709,7 +737,11 @@ export class FigureReaderController {
   }
 
   private ownsReader(reader: _ZoteroTypes.ReaderInstance): boolean {
-    return isReaderOwnedByWindow(reader, this.win);
+    return this.readerHost.isOwnedByWindow(reader, this.win);
+  }
+
+  private requireAttachment(reader: PdfReader): Zotero.Item {
+    return this.readerHost.requireAttachment(reader);
   }
 }
 

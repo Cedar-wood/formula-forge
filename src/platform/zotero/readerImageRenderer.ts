@@ -1,27 +1,9 @@
 import type { Rect } from "../../domain/layout";
 import { bytesToDataURL } from "../../utils/dataURL";
 import type { PdfReader } from "./reader";
+import { readerHostAdapter } from "./readerHostAdapter";
 
 const IMAGE_COLOR = "#eee";
-
-interface ReaderImageRendererCompat {
-  _renderAnnotationImage(annotation: unknown): Promise<unknown>;
-}
-
-interface ReaderViewCompat {
-  _pdfRenderer?: ReaderImageRendererCompat;
-}
-
-interface ReaderInternalsCompat {
-  _lastView?: ReaderViewCompat;
-  _primaryView?: object;
-}
-
-interface ComponentsCompat {
-  utils?: {
-    cloneInto<T>(value: T, target: object): T;
-  };
-}
 
 export interface ReaderImageCrop {
   pageIndex: number;
@@ -34,14 +16,9 @@ export async function renderReaderImageCrop(
   crop: ReaderImageCrop,
 ): Promise<string> {
   const annotation = createImageAnnotation(crop);
-  const internals = reader._internalReader as unknown as ReaderInternalsCompat;
-  const renderer = internals._lastView?._pdfRenderer;
-  if (!renderer) {
-    throw new Error("Zotero's PDF image renderer is unavailable");
-  }
-
-  const rendered = await renderer._renderAnnotationImage(
-    cloneIntoReaderView(annotation, internals._primaryView),
+  const rendered = await readerHostAdapter.renderAnnotationImage(
+    reader,
+    annotation,
   );
   if (!isPNGDataURL(rendered)) {
     throw new Error("Zotero did not return a PNG image for the selected crop");
@@ -107,14 +84,6 @@ function validateCrop(crop: ReaderImageCrop): Rect {
     throw new Error("Figure image has an invalid PDF crop rectangle");
   }
   return [left, bottom, right, top];
-}
-
-function cloneIntoReaderView<T>(value: T, target: object | undefined): T {
-  const cloneInto = (
-    globalThis as typeof globalThis & { Components?: ComponentsCompat }
-  ).Components?.utils?.cloneInto;
-  if (!cloneInto || !target) return value;
-  return cloneInto(value, target);
 }
 
 function isPNGDataURL(value: unknown): value is string {
