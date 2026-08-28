@@ -1,0 +1,11 @@
+.DS_Store
+AGENTS.md
+.vscode/
+build/
+builds/
+logs/
+node_modules/
+zotero-cmd.json
+
+# Generated from the pinned @huggingface/transformers dependency at build time.
+addon/chrome/content/transformers/

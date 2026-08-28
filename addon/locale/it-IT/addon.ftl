@@ -1,0 +1,217 @@
+menu-analyze = Analizza figure, tabelle e formule del PDF
+menu-cancel-analysis = Annulla l'analisi del layout
+menu-view-figures = Mostra solo le figure generate
+menu-view-annotations = Mostra solo le annotazioni normali
+menu-add-note = Aggiungi le figure a una nota
+menu-remove-generated = Rimuovi le annotazioni generate
+menu-remove-all = Rimuovi tutte le annotazioni
+
+batch-menu-analyze = Analizza figure, tabelle e formule
+batch-menu-analyze-note = Analizza figure, tabelle e formule e aggiungile a una nota
+batch-menu-analyze-annotations = Analizza figure, tabelle e formule e crea annotazioni
+batch-progress-no-pdf = Nessuno degli elementi selezionati ha un allegato PDF disponibile
+batch-progress-already-running = È già in corso un'elaborazione batch di PDF Figure
+batch-progress-current = [{ $current }/{ $total }] { $title }: { $detail }
+batch-progress-finished-item = Completato il PDF { $current } di { $total }
+batch-progress-done = Completati { $succeeded } PDF, non riusciti { $failed }, trovati { $results } risultati, create { $notes } note e { $annotations } annotazioni
+
+gallery-title = Libreria di figure PDF
+gallery-menu-open = Libreria di figure PDF
+gallery-refresh =
+    .title = Aggiorna l'indice della biblioteca
+    .aria-label = Aggiorna l'indice della biblioteca
+gallery-reset-filters =
+    .title = Reimposta filtri e ricerca
+    .aria-label = Reimposta filtri e ricerca
+gallery-toolbar-collapse =
+    .title = Riduci i filtri
+    .aria-label = Riduci i filtri
+gallery-toolbar-expand =
+    .title = Mostra tutti i filtri
+    .aria-label = Mostra tutti i filtri
+gallery-view-switch-to-documents =
+    .title = Passa alle colonne per documento
+    .aria-label = Passa alle colonne per documento
+gallery-view-switch-to-waterfall =
+    .title = Passa alla vista a cascata
+    .aria-label = Passa alla vista a cascata
+gallery-scale-toggle =
+    .title = Regola la dimensione delle immagini
+    .aria-label = Regola la dimensione delle immagini
+gallery-scale-label = Dimensione immagini
+gallery-scale-range =
+    .aria-label = Dimensione immagini
+gallery-comparison-rows = Dimensioni di confronto
+gallery-comparison-result-count = { $count } risultati
+gallery-comparison-name-row =
+    .title = Assegna un nome alla riga di confronto
+    .aria-label = Assegna un nome alla riga di confronto
+gallery-comparison-row-label =
+    .placeholder = Etichetta della riga
+    .aria-label = Etichetta della riga di confronto
+gallery-comparison-add-row =
+    .title = Aggiungi una riga di confronto
+    .aria-label = Aggiungi una riga di confronto
+gallery-comparison-add-to-group = Aggiungi al gruppo
+gallery-comparison-group-default = Gruppo { $index }
+gallery-comparison-no-other-groups = Nessun altro gruppo
+gallery-comparison-dissolve-group = Sciogli il gruppo
+gallery-comparison-make-primary = Imposta { $tag } come immagine principale
+gallery-comparison-previous =
+    .title = Immagine di confronto precedente
+    .aria-label = Immagine di confronto precedente
+gallery-comparison-next =
+    .title = Immagine di confronto successiva
+    .aria-label = Immagine di confronto successiva
+gallery-filter-document = Documento
+gallery-filter-year = Anno
+gallery-filter-collection = Categoria
+gallery-filter-type = Tipo
+gallery-filter-keyword = Parola chiave della didascalia
+gallery-filter-keyword-placeholder =
+    .placeholder = Cerca nelle didascalie
+gallery-filter-all-documents = Tutti i documenti
+gallery-filter-all-years = Tutti gli anni
+gallery-filter-all-collections = Tutte le categorie
+gallery-filter-all-types = Tutti i tipi
+gallery-kind-figure = Figura
+gallery-kind-table = Tabella
+gallery-kind-formula = Formula
+gallery-result-count = { $filtered }/{ $total }
+gallery-page = Pagina { $page }
+gallery-loading = Caricamento dell'indice delle figure...
+gallery-load-error = Impossibile caricare l'indice delle figure
+gallery-api-unavailable = L'API del browser PDF Figure non è disponibile
+gallery-no-libraries = Nessuna biblioteca Zotero disponibile
+gallery-empty-library = Nessuna figura, tabella o formula locale in questa biblioteca
+gallery-empty-filtered = Nessun risultato corrisponde ai filtri correnti
+gallery-image-loading = Caricamento anteprima...
+gallery-image-error = Anteprima non disponibile
+
+sidebar-title = Zotero Figure
+sidebar-analyze = Analizza figure, tabelle e formule
+sidebar-cancel = Annulla analisi
+sidebar-translate = Traduci le didascalie
+sidebar-show-original = Mostra le didascalie originali
+sidebar-translation-error = Alcune didascalie non sono state tradotte; viene mostrato il testo originale
+sidebar-sync-annotations = Converti i risultati locali in annotazioni Zotero
+sidebar-add-all-to-note = Aggiungi tutti i risultati a una nota
+sidebar-clear = Cancella i risultati locali
+sidebar-loading = Caricamento dei risultati locali...
+sidebar-load-error = Impossibile caricare i risultati locali
+sidebar-analysis-progress-title = Analisi del documento
+sidebar-filter-figure =
+    { $count ->
+        [one] Figura
+       *[other] Figure
+    }
+sidebar-filter-table =
+    { $count ->
+        [one] Tabella
+       *[other] Tabelle
+    }
+sidebar-filter-formula =
+    { $count ->
+        [one] Formula
+       *[other] Formule
+    }
+sidebar-refresh = Aggiorna figure, tabelle e formule
+sidebar-empty = Nessuna figura, tabella o formula generata
+sidebar-start-analysis = Avvia analisi
+sidebar-page = Pagina { $page }
+sidebar-image-preparing = Preparazione dell'immagine...
+sidebar-image-unavailable = Immagine non disponibile
+sidebar-no-caption = Nessuna didascalia
+sidebar-untitled = Figura, tabella o formula senza titolo
+sidebar-menu = Azioni su figura, tabella o formula
+sidebar-copy-image = Copia immagine
+sidebar-copy-latex = Copia LaTeX
+sidebar-copy-latex-loading = Conversione della formula in LaTeX
+sidebar-copy-latex-success = LaTeX copiato
+sidebar-copy-latex-failed = Conversione LaTeX non riuscita: { $message }
+sidebar-rerecognize-latex = Riconosci di nuovo la formula
+sidebar-rerecognize-latex-loading = Nuovo riconoscimento della formula
+sidebar-rerecognize-latex-success = Formula riconosciuta di nuovo
+sidebar-formula-latex = LaTeX della formula
+sidebar-save-image = Salva immagine con nome...
+sidebar-pin-image = Fissa immagine
+sidebar-go-to-page = Vai alla pagina
+sidebar-edit-comment = Modifica didascalia
+sidebar-edit-comment-title = Modifica la didascalia del risultato
+sidebar-edit-comment-description = Correggi la didascalia salvata localmente. Il salvataggio elimina le traduzioni memorizzate per questo risultato.
+sidebar-edit-comment-save = Salva
+sidebar-edit-comment-cancel = Annulla
+sidebar-edit-latex = Modifica LaTeX
+sidebar-edit-latex-title = Modifica il LaTeX della formula
+sidebar-edit-latex-description = Modifica il sorgente LaTeX memorizzato localmente. Il salvataggio aggiorna tutte le viste della formula aperte.
+sidebar-edit-latex-failed = Impossibile aprire l'editor LaTeX: { $message }
+sidebar-edit-latex-source = Sorgente LaTeX
+sidebar-edit-latex-preview = Anteprima
+sidebar-edit-latex-invalid = Impossibile renderizzare questo LaTeX
+sidebar-edit-latex-save = Salva
+sidebar-edit-latex-cancel = Annulla
+sidebar-correct-region = Correggi area
+sidebar-correct-region-title = Correggi l'area del risultato
+sidebar-correct-region-selection = Area del risultato regolabile
+sidebar-correct-region-reset = Ripristina area rilevata
+sidebar-correct-region-save = Salva
+sidebar-correct-region-cancel = Annulla
+sidebar-add-to-note = Aggiungi alla nota
+sidebar-remove = Rimuovi risultato locale
+progress-correct-region = Salvataggio dell'area corretta...
+progress-correct-region-done = Area corretta salvata
+note-title = Risultati di Zotero Figure
+
+confirm-remove-generated = Rimuovere da questo PDF tutte le annotazioni di figure e tabelle generate da Zotero Figure?
+confirm-remove-all = Rimuovere tutte le annotazioni da questo PDF? Verranno rimosse anche quelle non create da Zotero Figure.
+confirm-remove-one = Rimuovere questo risultato locale e la relativa annotazione?
+
+progress-initializing = Inizializzazione dell'analisi del layout...
+progress-exporting = [{ $current }/{ $total }] Esportazione delle pagine PDF
+progress-detecting = [{ $current }/{ $total }] Rilevamento di figure, tabelle e formule
+progress-done = Salvati { $count } risultati locali, rimossi { $removed }, ignorati { $skipped } e sincronizzate { $annotations } annotazioni in { $seconds } s
+progress-cancelled = Analisi del layout annullata
+progress-error = Errore: { $message }
+progress-add-note = Aggiunta dei risultati alla nota...
+progress-sync-annotations = Conversione dei risultati locali in annotazioni Zotero...
+progress-sync-annotations-done = Sincronizzate { $created } annotazioni, rimosse { $removed }, ignorate { $skipped }
+progress-remove-generated = Rimozione delle annotazioni generate...
+progress-remove-all = Rimozione di tutte le annotazioni...
+progress-switch-view = Passaggio alla vista { $view }...
+
+error-model-file-unavailable = Impossibile preparare il modello di layout integrato. Ripristinalo nelle preferenze di Zotero Figure.
+error-model-integrity = La copia installata del modello integrato non ha superato il controllo di dimensione o SHA-256. Ripristinala nelle preferenze di Zotero Figure.
+error-analysis-failed = Il rilevamento del layout non è riuscito su { $count } pagine. Controlla il file del modello e riavvia Zotero.
+error-formula-api-key-missing = Inserisci prima una chiave API SiliconFlow nelle preferenze di PDF Figure.
+error-formula-api-http = SiliconFlow ha restituito HTTP { $status }.
+error-formula-api-network = Impossibile connettersi a SiliconFlow.
+error-formula-api-timeout = La richiesta a SiliconFlow è scaduta.
+error-formula-api-response = SiliconFlow non ha restituito un LaTeX valido.
+error-formula-api-failed = Impossibile completare la conversione della formula.
+
+model-variant-optimized = Modello Q8 ottimizzato integrato
+
+preferences-restore-model = Ripristina il modello integrato
+preferences-cancel-install = Annulla la preparazione
+preferences-status-preparing = Preparazione del modello integrato...
+preferences-status-install-progress = Preparazione di { $loaded } / { $total } ({ $percent }%)
+preferences-status-install-cancelled = Preparazione del modello integrato annullata
+preferences-status-install-failed = Impossibile preparare il modello integrato: { $message }
+preferences-status-checking = Verifica dell'integrità del modello...
+preferences-status-check-failed = Verifica del modello non riuscita: { $message }
+preferences-status-missing = La copia del modello integrato non è pronta
+preferences-status-invalid = Controllo di integrità della copia installata non riuscito
+preferences-status-valid = Verificato: { $name }
+preferences-model-expected = File previsto: { $size }, SHA-256 { $hash }
+preferences-model-invalid-details = File trovato: { $size }, SHA-256 { $hash }
+preferences-model-valid-details = { $name }, { $size }, SHA-256 { $hash }
+preferences-api-status-checking = Verifica del modello SiliconFlow selezionato...
+preferences-api-status-valid = Chiave verificata; il riconoscimento automatico delle formule è disponibile.
+preferences-api-status-failed = Verifica della chiave non riuscita: { $message }
+preferences-hash-not-computed = non calcolato
+preferences-existing-formulae-scanning = Ricerca delle immagini di formule esistenti…
+preferences-existing-formulae-progress = Conversione di { $completed } su { $total } (riuscite: { $succeeded }, non riuscite: { $failed })…
+preferences-existing-formulae-complete = Elaborate { $total } formule (riuscite: { $succeeded }, non riuscite: { $failed }).
+preferences-existing-formulae-empty = Tutte le formule rilevate hanno già LaTeX nella cache.
+preferences-existing-formulae-failed = Conversione non riuscita: { $message }
+preferences-about-version = Versione { $version }

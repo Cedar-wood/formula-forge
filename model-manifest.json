@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "modelName": "darknoah99/DocLayout-YOLO-DocStructBench-onnx",
+  "managedDirectory": "zotero-figure/models",
+  "recommendedVariant": "optimized-q8-6c25a56c",
+  "variants": [
+    {
+      "id": "optimized-q8-6c25a56c",
+      "labelKey": "model-variant-optimized",
+      "fileName": "doclayout-yolo-docstructbench-q8-6c25a56c.onnx",
+      "embeddedPath": "models/darknoah99/DocLayout-YOLO-DocStructBench-onnx/doclayout-yolo-docstructbench-q8-6c25a56c.onnx",
+      "sha256": "6c25a56caf796a074e26def15eea9018686836155fd9e15e5e0950e9c08a4cac",
+      "size": 19505323,
+      "quantized": true
+    }
+  ]
+}
