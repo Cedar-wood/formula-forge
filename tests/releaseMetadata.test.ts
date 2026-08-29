@@ -47,6 +47,7 @@ test("records provenance, source, model, and Windows release policy", () => {
     "release/release-config.json",
     "release/versions/0.1.0-beta.10.json",
     "release/versions/0.1.0-beta.11.json",
+    "release/versions/0.1.0-beta.12.json",
     "release/templates/windows-test-report-v1.json",
     "third_party/licenses/onnxruntime-MIT.txt",
   ]) {
@@ -141,6 +142,34 @@ test("records provenance, source, model, and Windows release policy", () => {
       "https://www.zotero.org/support/changelog",
     );
   }
+  const beta12Spec = readJson("release/versions/0.1.0-beta.12.json");
+  assert.equal(beta12Spec.version, "0.1.0-beta.12");
+  assert.equal(beta12Spec.expectedTag, "v0.1.0-beta.12");
+  assert.equal(beta12Spec.versionSource, "package.json");
+  assert.deepEqual(beta12Spec.supportedPlatforms, [
+    "windows-10-x64",
+    "windows-11-x64",
+  ]);
+  assert.deepEqual(beta12Spec.zoteroMatrix, ["10.0.0", "latest-10.0.x"]);
+  assert.equal(beta12Spec.minimumZoteroVersion, "10.0.0");
+  assert.equal(beta12Spec.latestZoteroVersion, "10.0.1");
+  assert.equal(beta12Spec.latestZoteroVersionVerifiedAt, "2026-08-28");
+  assert.equal(
+    beta12Spec.latestZoteroVersionSource,
+    "https://www.zotero.org/support/changelog",
+  );
+  assert.equal(beta12Spec.manualInstallationOnly, true);
+  assert.equal(beta12Spec.resultSchemaVersion, 7);
+  assert.equal(beta12Spec.requiredWindowsMatrixRuns, 1);
+  assert.equal(beta12Spec.rcPromotionRegressionRoundsRequired, 2);
+  assert.deepEqual(beta12Spec.releaseCriteria, {
+    p0Open: 0,
+    p1RegressionsOpen: 0,
+    credentialCanaryHits: 0,
+    dataLossObserved: false,
+    approvalRollbackObserved: false,
+    permanentlyStuckTasksObserved: false,
+  });
   assert.deepEqual(spec.supportedPlatforms, [
     "windows-10-x64",
     "windows-11-x64",
@@ -151,6 +180,19 @@ test("records provenance, source, model, and Windows release policy", () => {
     readFileSync("CHANGELOG.md", "utf8"),
     /^# Changelog\r?\n\r?\n## Unreleased/m,
   );
+});
+
+test("records beta.11 as an incomplete checkpoint for beta.12", () => {
+  const beta12Spec = readJson("release/versions/0.1.0-beta.12.json");
+  assert.equal(beta12Spec.releaseEligible, false);
+  assert.deepEqual(beta12Spec.historicalReleaseTags, []);
+  assert.deepEqual(beta12Spec.allowedAbandonedTags, [
+    {
+      tag: "v0.1.0-beta.11",
+      tagObject: "284a7b3304eec8c6e61d9562d6cb846abb115091",
+      targetCommit: "655fe178abd27dc7d78f5d2926b38550e35ff237",
+    },
+  ]);
 });
 
 test("build and release scripts contain deterministic and manual-only guards", () => {
