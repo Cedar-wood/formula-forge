@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Plan `0.1.0-beta.12` around recoverable result-level removal: the Figure
+  Library will support moving one result or the current multi-selection to the
+  recycle bin, backed by an atomic per-result transaction and
+  `RecycleManifestV2`. Restore will detect result, PNG, and formula-case
+  conflicts and must not overwrite results produced by a newer analysis.
+
 ## 0.1.0-beta.11
 
 - Stabilize Formula Forge for the Windows/Zotero 10 release baseline without
@@ -15,6 +21,10 @@
 - Keep the Figure Library document navigator and its search field visible when
   a search or filter has no matches, while preserving the full-page state for a
   genuinely empty library.
+- Make Reader's whole-PDF "clear local results" action move the current PDF's
+  complete result set into the 30-day recycle bin as one recoverable operation.
+  Per-result deletion remains permanent in this release, and the Figure Library
+  has no delete or recycle action.
 
 ## 0.1.0-beta.10
 
