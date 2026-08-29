@@ -150,8 +150,8 @@ test("records provenance, source, model, and Windows release policy", () => {
     "windows-10-x64",
     "windows-11-x64",
   ]);
-  assert.deepEqual(beta12Spec.zoteroMatrix, ["10.0.0", "latest-10.0.x"]);
-  assert.equal(beta12Spec.minimumZoteroVersion, "10.0.0");
+  assert.deepEqual(beta12Spec.zoteroMatrix, ["10.0", "latest-10.0.x"]);
+  assert.equal(beta12Spec.minimumZoteroVersion, "10.0");
   assert.equal(beta12Spec.latestZoteroVersion, "10.0.1");
   assert.equal(beta12Spec.latestZoteroVersionVerifiedAt, "2026-08-29");
   assert.equal(

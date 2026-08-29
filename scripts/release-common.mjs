@@ -120,13 +120,13 @@ export function loadReleaseContext() {
     2,
     "RC promotion regression rounds",
   );
-  assertEqual(spec.minimumZoteroVersion, "10.0.0", "minimum Zotero version");
+  assertEqual(spec.minimumZoteroVersion, "10.0", "minimum Zotero version");
   if (
     !/^10\.0\.[1-9]\d*$/u.test(spec.latestZoteroVersion ?? "") ||
     spec.latestZoteroVersion === spec.minimumZoteroVersion
   ) {
     throw new Error(
-      "Version spec must pin a latest Zotero 10 patch newer than 10.0.0",
+      "Version spec must pin a latest Zotero 10 patch newer than 10.0",
     );
   }
   if (!/^\d{4}-\d{2}-\d{2}$/u.test(spec.latestZoteroVersionVerifiedAt ?? "")) {

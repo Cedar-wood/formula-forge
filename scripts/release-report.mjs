@@ -65,9 +65,9 @@ export function validateWindowsReport(
     );
   }
   const requiredEnvironments = new Set([
-    "Windows 10|minimum-10.0.0",
+    "Windows 10|minimum-10.0",
     "Windows 10|latest-10.0.x",
-    "Windows 11|minimum-10.0.0",
+    "Windows 11|minimum-10.0",
     "Windows 11|latest-10.0.x",
   ]);
   for (const environment of report.environments) {
@@ -76,10 +76,10 @@ export function validateWindowsReport(
       typeof environment.osBuild !== "string" ||
       environment.osBuild.trim().length < 1 ||
       environment.architecture !== "x64" ||
-      !["minimum-10.0.0", "latest-10.0.x"].includes(environment.zoteroTrack) ||
+      !["minimum-10.0", "latest-10.0.x"].includes(environment.zoteroTrack) ||
       typeof environment.zoteroVersion !== "string" ||
-      !/^10\.0\.\d+$/u.test(environment.zoteroVersion) ||
-      (environment.zoteroTrack === "minimum-10.0.0" &&
+      !/^10\.0(?:\.\d+)?$/u.test(environment.zoteroVersion) ||
+      (environment.zoteroTrack === "minimum-10.0" &&
         environment.zoteroVersion !== context.spec.minimumZoteroVersion) ||
       (environment.zoteroTrack === "latest-10.0.x" &&
         environment.zoteroVersion !== context.spec.latestZoteroVersion) ||

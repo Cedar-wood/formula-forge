@@ -25,7 +25,7 @@ test("Windows release report binds the XPI and requires completed gates", async 
     },
     spec: {
       latestZoteroVersion: "10.0.1",
-      minimumZoteroVersion: "10.0.0",
+      minimumZoteroVersion: "10.0",
       requiredWindowsMatrixRuns: 1,
       releaseCriteria: {
         p0Open: 0,
@@ -61,21 +61,9 @@ test("Windows release report binds the XPI and requires completed gates", async 
     approvalRollbackObserved: false,
     permanentlyStuckTasksObserved: false,
     environments: [
-      environment(
-        "Windows 10",
-        "minimum-10.0.0",
-        "10.0.0",
-        git,
-        "c".repeat(64),
-      ),
+      environment("Windows 10", "minimum-10.0", "10.0", git, "c".repeat(64)),
       environment("Windows 10", "latest-10.0.x", "10.0.1", git, "c".repeat(64)),
-      environment(
-        "Windows 11",
-        "minimum-10.0.0",
-        "10.0.0",
-        git,
-        "c".repeat(64),
-      ),
+      environment("Windows 11", "minimum-10.0", "10.0", git, "c".repeat(64)),
       environment("Windows 11", "latest-10.0.x", "10.0.1", git, "c".repeat(64)),
     ],
     checks: WINDOWS_REPORT_CHECK_IDS.map((id) => ({
@@ -138,6 +126,21 @@ test("Windows release report binds the XPI and requires completed gates", async 
       ),
     /Every Windows environment/,
   );
+  assert.throws(
+    () =>
+      validateWindowsReport(
+        {
+          ...report,
+          environments: report.environments.map((entry) =>
+            entry.zoteroTrack === "minimum-10.0"
+              ? { ...entry, zoteroVersion: "10.0.0" }
+              : entry,
+          ),
+        },
+        { context, git, xpiSha256: report.xpiSha256 },
+      ),
+    /Every Windows environment/,
+  );
 });
 
 function importReleaseScript(file: string): Promise<unknown> {
@@ -151,7 +154,7 @@ const runtimeImport = Function("specifier", "return import(specifier);") as (
 
 function environment(
   osVersion: "Windows 10" | "Windows 11",
-  zoteroTrack: "latest-10.0.x" | "minimum-10.0.0",
+  zoteroTrack: "latest-10.0.x" | "minimum-10.0",
   zoteroVersion: string,
   git: { commit: string; tree: string },
   xpiSha256: string,
