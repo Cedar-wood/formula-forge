@@ -1690,6 +1690,7 @@ export class FigureResultMaintenanceService {
       attachmentKey: first.attachmentKey,
       libraryID: first.libraryID,
     });
+    const rawMetadata = parseRawManifestMetadata(manifestSource);
     const byID = new Map(manifest.results.map((result) => [result.id, result]));
     const entries: RecycleResultEntryV2[] = [];
     for (const target of targets) {
@@ -1725,8 +1726,8 @@ export class FigureResultMaintenanceService {
           };
         }
       }
-      const imageCache = manifest.imageCache[record.id];
-      const translations = manifest.translations[record.id];
+      const imageCache = readRawResultImageCache(rawMetadata, record.id);
+      const translations = readRawResultTranslations(rawMetadata, record.id);
       const stateToken = await computeResultRecycleStateToken({
         attachmentKey: first.attachmentKey,
         documentItemKey: info.documentItemKey,
@@ -2241,7 +2242,11 @@ export class FigureResultMaintenanceService {
               if (existing) {
                 if (
                   !manifestMetadataConflict &&
-                  (await this.resultEntryAlreadyRestored(manifest, entry))
+                  (await this.resultEntryAlreadyRestored(
+                    source,
+                    manifest,
+                    entry,
+                  ))
                 ) {
                   completedEntries.push(entry);
                 } else {
@@ -2377,6 +2382,7 @@ export class FigureResultMaintenanceService {
         for (const entry of group.entries) {
           await this.assertV2Payload(entry, operation.operationID);
         }
+        await this.retryResultRecycleResidualCleanup(group);
         continue;
       }
       if (!group.transition) {
@@ -2395,6 +2401,7 @@ export class FigureResultMaintenanceService {
           ...group,
           state: "quarantined",
         });
+        await this.retryResultRecycleResidualCleanup(group);
       } else if (group.state === "restoring" && liveHash === before) {
         current = replaceV2Group(current, {
           ...group,
@@ -2423,6 +2430,20 @@ export class FigureResultMaintenanceService {
     return current.groups.length > 0 ? current : undefined;
   }
 
+  private async retryResultRecycleResidualCleanup(
+    group: RecycleAttachmentGroupV2,
+  ): Promise<void> {
+    const warnings: MaintenanceFailure[] = [];
+    for (const entry of group.entries) {
+      await this.removeLiveResultArtifacts(entry, warnings);
+    }
+    for (const warning of warnings) {
+      Zotero.logError(
+        new Error(`Recycle residual cleanup deferred: ${warning.id}`),
+      );
+    }
+  }
+
   private async finishRecoveredResultRestore(
     operationID: string,
     group: RecycleAttachmentGroupV2,
@@ -2446,7 +2467,7 @@ export class FigureResultMaintenanceService {
       if (
         existing &&
         !this.resultEntryHasManifestConflict(source, entry) &&
-        (await this.resultEntryAlreadyRestored(manifest, entry))
+        (await this.resultEntryAlreadyRestored(source, manifest, entry))
       ) {
         await this.removeV2EntryPayload(operationID, entry);
       } else {
@@ -2506,47 +2527,47 @@ export class FigureResultMaintenanceService {
     manifestSource: string,
     entry: RecycleResultEntryV2,
   ): boolean {
-    const parsed = JSON.parse(manifestSource) as unknown;
-    if (!isObjectRecord(parsed)) return true;
-    const rawImageCache = isObjectRecord(parsed.imageCache)
-      ? parsed.imageCache
-      : {};
-    const hasImageCache = Object.prototype.hasOwnProperty.call(
-      rawImageCache,
-      entry.resultID,
-    );
-    if (
-      hasImageCache &&
-      stableStringify(rawImageCache[entry.resultID]) !==
-        stableStringify(entry.imageCache)
-    ) {
+    try {
+      const rawMetadata = parseRawManifestMetadata(manifestSource);
+      if (
+        Object.prototype.hasOwnProperty.call(
+          rawMetadata.imageCache,
+          entry.resultID,
+        ) &&
+        stableStringify(
+          readRawResultImageCache(rawMetadata, entry.resultID),
+        ) !== stableStringify(entry.imageCache)
+      ) {
+        return true;
+      }
+      return (
+        Object.prototype.hasOwnProperty.call(
+          rawMetadata.translations,
+          entry.resultID,
+        ) &&
+        stableStringify(
+          readRawResultTranslations(rawMetadata, entry.resultID),
+        ) !== stableStringify(entry.translations)
+      );
+    } catch {
       return true;
     }
-    const rawTranslations = isObjectRecord(parsed.translations)
-      ? parsed.translations
-      : {};
-    const hasTranslations = Object.prototype.hasOwnProperty.call(
-      rawTranslations,
-      entry.resultID,
-    );
-    return (
-      hasTranslations &&
-      stableStringify(rawTranslations[entry.resultID]) !==
-        stableStringify(entry.translations)
-    );
   }
 
   private async resultEntryAlreadyRestored(
+    manifestSource: string,
     manifest: FigureResultManifest,
     entry: RecycleResultEntryV2,
   ): Promise<boolean> {
     const record = manifest.results.find(({ id }) => id === entry.resultID);
+    const rawMetadata = parseRawManifestMetadata(manifestSource);
     if (
       stableStringify(record) !== stableStringify(entry.record) ||
-      stableStringify(manifest.imageCache[entry.resultID]) !==
+      stableStringify(readRawResultImageCache(rawMetadata, entry.resultID)) !==
         stableStringify(entry.imageCache) ||
-      stableStringify(manifest.translations[entry.resultID]) !==
-        stableStringify(entry.translations)
+      stableStringify(
+        readRawResultTranslations(rawMetadata, entry.resultID),
+      ) !== stableStringify(entry.translations)
     ) {
       return false;
     }
@@ -3271,7 +3292,27 @@ function validateRecycleOperationV2(value: Record<string, unknown>): void {
           "formula-case",
         );
       }
-      decodeFigureResultManifest(
+      const entryMetadata: RawResultManifestMetadata = {
+        imageCache:
+          entry.imageCache === undefined
+            ? {}
+            : { [entry.resultID]: entry.imageCache },
+        translations:
+          entry.translations === undefined
+            ? {}
+            : { [entry.resultID]: entry.translations },
+      };
+      if (
+        stableStringify(
+          readRawResultImageCache(entryMetadata, entry.resultID),
+        ) !== stableStringify(entry.imageCache) ||
+        stableStringify(
+          readRawResultTranslations(entryMetadata, entry.resultID),
+        ) !== stableStringify(entry.translations)
+      ) {
+        throw new Error("Result recycle entry metadata is invalid");
+      }
+      const validatedManifest = decodeFigureResultManifest(
         JSON.stringify({
           attachmentKey,
           imageCache:
@@ -3289,6 +3330,13 @@ function validateRecycleOperationV2(value: Record<string, unknown>): void {
         }),
         { attachmentKey, libraryID: libraryID as number },
       );
+      if (
+        validatedManifest.results.length !== 1 ||
+        stableStringify(validatedManifest.results[0]) !==
+          stableStringify(entry.record)
+      ) {
+        throw new Error("Result recycle record is invalid");
+      }
       const hasFormulaCase = entry.formulaCase !== undefined;
       const hasFormulaCaseFile = entry.formulaCaseFile !== undefined;
       if (hasFormulaCase !== hasFormulaCaseFile) {
@@ -3507,29 +3555,120 @@ function mergeRawManifestMetadata(
   manifest: FigureResultManifest,
   source: string,
 ): Pick<FigureResultManifest, "imageCache" | "translations"> {
-  const parsed = JSON.parse(source) as unknown;
-  if (!isObjectRecord(parsed)) {
-    return {
-      imageCache: { ...manifest.imageCache },
-      translations: { ...manifest.translations },
-    };
-  }
-  const rawImageCache = isObjectRecord(parsed.imageCache)
-    ? parsed.imageCache
-    : {};
-  const rawTranslations = isObjectRecord(parsed.translations)
-    ? parsed.translations
-    : {};
+  const rawMetadata = parseRawManifestMetadata(source);
   return {
     imageCache: {
-      ...(rawImageCache as FigureResultManifest["imageCache"]),
+      ...(rawMetadata.imageCache as FigureResultManifest["imageCache"]),
       ...manifest.imageCache,
     },
     translations: {
-      ...(rawTranslations as FigureResultManifest["translations"]),
+      ...(rawMetadata.translations as FigureResultManifest["translations"]),
       ...manifest.translations,
     },
   };
+}
+
+interface RawResultManifestMetadata {
+  imageCache: Record<string, unknown>;
+  translations: Record<string, unknown>;
+}
+
+function parseRawManifestMetadata(source: string): RawResultManifestMetadata {
+  const parsed = JSON.parse(source) as unknown;
+  if (
+    !isObjectRecord(parsed) ||
+    !isObjectRecord(parsed.imageCache) ||
+    !isObjectRecord(parsed.translations)
+  ) {
+    throw new Error("Result manifest metadata maps are invalid");
+  }
+  return {
+    imageCache: parsed.imageCache,
+    translations: parsed.translations,
+  };
+}
+
+function readRawResultImageCache(
+  metadata: RawResultManifestMetadata,
+  resultID: string,
+): RecycleResultEntryV2["imageCache"] {
+  if (!Object.prototype.hasOwnProperty.call(metadata.imageCache, resultID)) {
+    return undefined;
+  }
+  const value = metadata.imageCache[resultID];
+  if (
+    !isObjectRecord(value) ||
+    !Number.isInteger(value.analysisVersion) ||
+    (value.analysisVersion as number) <= 0 ||
+    !isSha256(value.modelHash) ||
+    typeof value.previewVersion !== "string" ||
+    value.previewVersion.length === 0 ||
+    value.previewVersion.length > 100 ||
+    typeof value.fingerprint !== "string" ||
+    typeof value.sourceFingerprint !== "string" ||
+    !hasOnlyKeys(value, [
+      "analysisVersion",
+      "fingerprint",
+      "modelHash",
+      "previewVersion",
+      "sourceFingerprint",
+    ])
+  ) {
+    throw new Error(
+      "Result manifest contains invalid raw image cache metadata",
+    );
+  }
+  return {
+    analysisVersion: value.analysisVersion as number,
+    fingerprint: value.fingerprint,
+    modelHash: value.modelHash,
+    previewVersion: value.previewVersion,
+    sourceFingerprint: value.sourceFingerprint,
+  };
+}
+
+function readRawResultTranslations(
+  metadata: RawResultManifestMetadata,
+  resultID: string,
+): RecycleResultEntryV2["translations"] {
+  if (!Object.prototype.hasOwnProperty.call(metadata.translations, resultID)) {
+    return undefined;
+  }
+  const value = metadata.translations[resultID];
+  if (!isObjectRecord(value)) {
+    throw new Error("Result manifest contains invalid raw translations");
+  }
+  const translations: NonNullable<RecycleResultEntryV2["translations"]> = {};
+  for (const [contextKey, candidate] of Object.entries(value)) {
+    if (
+      !contextKey.startsWith("zotero-pdf-translate/v1:") ||
+      contextKey.length > 160 ||
+      !/^[A-Za-z0-9._:/%-]+$/.test(contextKey) ||
+      !isObjectRecord(candidate) ||
+      typeof candidate.source !== "string" ||
+      typeof candidate.text !== "string" ||
+      candidate.text.trim().length === 0 ||
+      typeof candidate.translatedAt !== "string" ||
+      candidate.translatedAt.length === 0 ||
+      !hasOnlyKeys(candidate, ["source", "text", "translatedAt"])
+    ) {
+      throw new Error("Result manifest contains invalid raw translations");
+    }
+    translations[contextKey] = {
+      source: candidate.source,
+      text: candidate.text,
+      translatedAt: candidate.translatedAt,
+    };
+  }
+  return translations;
+}
+
+function hasOnlyKeys(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+): boolean {
+  const allowedKeys = new Set(allowed);
+  return Object.keys(value).every((key) => allowedKeys.has(key));
 }
 
 function assertPreparedResultGroupMatches(

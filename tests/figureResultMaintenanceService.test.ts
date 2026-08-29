@@ -806,11 +806,13 @@ test("recovers prepared-after state and never auto-purges a corrupt v2 payload",
     };
     operation.groups[0].state = "prepared";
     harness.writeText(operationPath, JSON.stringify(operation));
+    harness.writeBytes(resultPath(4, "ATTACHMENT", figure.id), [1, 2, 3]);
     await service.recoverRecycleOperations();
     const recovered = JSON.parse(harness.readText(operationPath)!) as {
       groups: Array<{ state: string }>;
     };
     assert.equal(recovered.groups[0].state, "quarantined");
+    assert.equal(harness.exists(resultPath(4, "ATTACHMENT", figure.id)), false);
 
     const payloadPath = `/data/formula-forge/recycle/result-batch-recovery/payload-v2/groups/4/ATTACHMENT/${figure.id}/image.png`;
     harness.writeBytes(payloadPath, [9, 9, 9]);
@@ -859,6 +861,20 @@ test("preserves unrelated raw manifest metadata across result recycle and restor
       translatedAt: new Date(NOW).toISOString(),
     },
   };
+  const staleTargetImageCache = {
+    analysisVersion: 4,
+    fingerprint: "stale-result-fingerprint",
+    modelHash: "a".repeat(64),
+    previewVersion: "mupdf-region-v1",
+    sourceFingerprint: "stale-source-fingerprint",
+  };
+  const staleTargetTranslations = {
+    "zotero-pdf-translate/v1:zh-CN": {
+      source: "stale source text",
+      text: "旧译文",
+      translatedAt: new Date(NOW).toISOString(),
+    },
+  };
   try {
     harness.addAttachment(4, "ATTACHMENT", "DOC");
     seedAttachment(harness, 4, "ATTACHMENT", [first, second]);
@@ -870,6 +886,8 @@ test("preserves unrelated raw manifest metadata across result recycle and restor
     };
     raw.imageCache[orphanID] = orphanImageCache;
     raw.translations[orphanID] = orphanTranslations;
+    raw.imageCache[first.id] = staleTargetImageCache;
+    raw.translations[first.id] = staleTargetTranslations;
     harness.writeText(manifestPath, JSON.stringify(raw));
 
     const plan = await service.prepareResultRecycle([
@@ -882,6 +900,8 @@ test("preserves unrelated raw manifest metadata across result recycle and restor
     };
     assert.deepEqual(recycled.imageCache[orphanID], orphanImageCache);
     assert.deepEqual(recycled.translations[orphanID], orphanTranslations);
+    assert.equal(recycled.imageCache[first.id], undefined);
+    assert.equal(recycled.translations[first.id], undefined);
 
     assert.equal(
       (await service.restoreRecycleOperation("result-batch-raw-metadata"))
@@ -894,6 +914,8 @@ test("preserves unrelated raw manifest metadata across result recycle and restor
     };
     assert.deepEqual(restored.imageCache[orphanID], orphanImageCache);
     assert.deepEqual(restored.translations[orphanID], orphanTranslations);
+    assert.deepEqual(restored.imageCache[first.id], staleTargetImageCache);
+    assert.deepEqual(restored.translations[first.id], staleTargetTranslations);
   } finally {
     harness.restore();
   }
