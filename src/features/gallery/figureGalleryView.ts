@@ -1,6 +1,7 @@
 import { config } from "../../../package.json";
 import type {
   FigureGalleryBootstrap,
+  FigureGalleryAttachmentUpdate,
   FigureGalleryComparisonCell,
   FigureGalleryComparisonLayout,
   FigureGalleryComparisonRow,
@@ -114,6 +115,7 @@ interface FigureGalleryApi {
   saveImageAs(entryID: string): Promise<boolean>;
   subscribeFormulaLatex(
     listener: (update: FigureGalleryFormulaUpdate) => void,
+    attachmentListener?: (update: FigureGalleryAttachmentUpdate) => void,
   ): () => void;
 }
 
@@ -361,7 +363,10 @@ async function initialize(): Promise<void> {
   viewMode = api.getViewMode();
   setGalleryImageScale(api.getImageScale?.() ?? imageScale, false);
   updateLayoutModeControl();
-  unsubscribeFormulaLatex = api.subscribeFormulaLatex(applyFormulaLatexUpdate);
+  unsubscribeFormulaLatex = api.subscribeFormulaLatex(
+    applyFormulaLatexUpdate,
+    applyGalleryAttachmentUpdate,
+  );
   imageLoader = new GalleryImageLoadCoordinator((entryID) =>
     api.readImage(entryID),
   );
@@ -396,8 +401,9 @@ function createLibraryLoader(
     },
     isSelectedLibrary: (libraryID) => selectedLibraryID === libraryID,
     loadSnapshot: (libraryID) => api.loadLibrary(libraryID),
-    reportError: (error, libraryID, loadedSnapshot) => {
+    reportError: (error, libraryID, loadedSnapshot, context) => {
       showError(error);
+      if (context?.background) return;
       if (loadedSnapshot) {
         committedLibraryID = undefined;
         allEntries = [];
@@ -2790,11 +2796,14 @@ function reflowGalleryColumns(
 }
 
 interface GalleryScrollAnchor {
-  card: HTMLElement;
-  top: number;
+  card?: HTMLElement;
+  entryID?: string;
+  left: number;
+  scrollTop: number;
+  top?: number;
 }
 
-function captureGalleryScrollAnchor(): GalleryScrollAnchor | undefined {
+function captureGalleryScrollAnchor(): GalleryScrollAnchor {
   let anchor: GalleryScrollAnchor | undefined;
   let closestDistance = Number.POSITIVE_INFINITY;
   for (const card of galleryRenderedCards) {
@@ -2803,16 +2812,48 @@ function captureGalleryScrollAnchor(): GalleryScrollAnchor | undefined {
     const distance = Math.abs(rect.top);
     if (distance >= closestDistance) continue;
     closestDistance = distance;
-    anchor = { card, top: rect.top };
+    anchor = {
+      card,
+      entryID: card.dataset.id,
+      left: window.scrollX,
+      scrollTop: window.scrollY,
+      top: rect.top,
+    };
   }
-  return anchor;
+  return (
+    anchor ?? {
+      left: window.scrollX,
+      scrollTop: window.scrollY,
+    }
+  );
 }
 
 function restoreGalleryScrollAnchor(
   anchor: GalleryScrollAnchor | undefined,
 ): void {
-  if (!anchor?.card.isConnected) return;
-  const offset = anchor.card.getBoundingClientRect().top - anchor.top;
+  if (!anchor) return;
+  let card = anchor.card?.isConnected
+    ? anchor.card
+    : galleryRenderedCards.find(
+        (candidate) => candidate.dataset.id === anchor.entryID,
+      );
+  while (
+    !card &&
+    anchor.entryID &&
+    viewMode !== "document-columns" &&
+    filteredEntryIDs.has(anchor.entryID) &&
+    renderedCount < filteredEntries.length
+  ) {
+    appendNextPage(renderVersion);
+    card = galleryRenderedCards.find(
+      (candidate) => candidate.dataset.id === anchor.entryID,
+    );
+  }
+  if (!card || anchor.top === undefined) {
+    window.scrollTo(anchor.left, anchor.scrollTop);
+    return;
+  }
+  const offset = card.getBoundingClientRect().top - anchor.top;
   if (Number.isFinite(offset) && Math.abs(offset) >= 0.5) {
     window.scrollBy(0, offset);
   }
@@ -3498,6 +3539,25 @@ function createFormulaSelectionControl(
     event.stopPropagation();
   });
   return control;
+}
+
+function applyGalleryAttachmentUpdate(
+  update: FigureGalleryAttachmentUpdate,
+): void {
+  if (disposed || selectedLibraryID !== update.libraryID) return;
+  let scrollAnchor: GalleryScrollAnchor | undefined;
+  void libraryLoader
+    ?.load(update.libraryID, {
+      background: true,
+      beforeCommit: () => {
+        scrollAnchor = captureGalleryScrollAnchor();
+      },
+    })
+    .then((committed) => {
+      if (committed && selectedLibraryID === update.libraryID) {
+        restoreGalleryScrollAnchor(scrollAnchor);
+      }
+    });
 }
 
 function applyFormulaLatexUpdate(update: FigureGalleryFormulaUpdate): void {

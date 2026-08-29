@@ -82,7 +82,10 @@ export interface FigureSidebarPanelOptions {
     contextKey: string,
     updates: readonly FigureResultTranslationUpdate[],
   ): Promise<ReadonlyMap<string, string>>;
-  onClear(): Promise<void>;
+  onClear(expectedStateToken: string): Promise<void>;
+  onConfirmClear(
+    results: readonly StoredFigureResult[],
+  ): Promise<string | undefined>;
   onCopyImage(result: StoredFigureResult): Promise<void>;
   onConfirmLatexCopy?(result: StoredFigureResult): boolean | Promise<boolean>;
   onCopyLatex(result: StoredFigureResult): Promise<StoredFigureResult>;
@@ -152,6 +155,7 @@ export class FigureSidebarPanel {
   private active = false;
   private analysisProgress?: SidebarAnalysisProgress;
   private analysisProgressTimerID?: number;
+  private clearingResults = false;
   private document?: Document;
   private filters: FigureSidebarFilters = new Set();
   private filterPopover?: HTMLDivElement;
@@ -812,41 +816,55 @@ export class FigureSidebarPanel {
         "sidebar-clear",
         "trash",
         () => this.clearLocalResults(),
-        results.length === 0 || analyzing,
+        results.length === 0 || analyzing || this.clearingResults,
       ),
     );
     return actions;
   }
 
   private async clearLocalResults(): Promise<void> {
-    this.renderRevision++;
-    this.loadingResults = false;
-    this.reloadAfterLoad = false;
-    this.results = [];
-    this.translationRequestID++;
-    this.translatedComments.clear();
-    this.translationEnabled = false;
-    this.translationError = false;
-    this.translationPending = false;
-    this.render();
-    await new Promise<void>((resolve) =>
-      this.options.ownerWindow.setTimeout(resolve, 0),
-    );
+    if (this.clearingResults || !this.results?.length) return;
+    const displayedResults = this.results;
+    this.clearingResults = true;
+    this.refreshControls();
     try {
-      await this.options.onClear();
+      const expectedStateToken =
+        await this.options.onConfirmClear(displayedResults);
+      if (expectedStateToken === undefined) return;
       if (this.disposed) return;
-      // A refresh requested while deletion was in flight may have returned the
-      // pre-delete manifest. Invalidate it and finish from the known empty
-      // state once deletion succeeds.
       this.renderRevision++;
       this.loadingResults = false;
       this.reloadAfterLoad = false;
       this.results = [];
+      this.formulaCaseStatuses.clear();
+      this.translationRequestID++;
+      this.translatedComments.clear();
+      this.translationEnabled = false;
+      this.translationError = false;
+      this.translationPending = false;
       this.render();
-    } catch (error) {
-      this.results = undefined;
-      this.render();
-      throw error;
+      await new Promise<void>((resolve) =>
+        this.options.ownerWindow.setTimeout(resolve, 0),
+      );
+      try {
+        await this.options.onClear(expectedStateToken);
+        if (this.disposed) return;
+        // A refresh requested while the recycle move was in flight may have
+        // returned the pre-move manifest. Invalidate it and finish from the
+        // known empty state once the move succeeds.
+        this.renderRevision++;
+        this.loadingResults = false;
+        this.reloadAfterLoad = false;
+        this.results = [];
+        this.render();
+      } catch (error) {
+        this.results = undefined;
+        this.render();
+        throw error;
+      }
+    } finally {
+      this.clearingResults = false;
+      if (!this.disposed) this.refreshControls();
     }
   }
 

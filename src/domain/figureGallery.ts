@@ -58,6 +58,11 @@ export interface FigureGalleryFormulaUpdate {
   latex?: string;
 }
 
+export interface FigureGalleryAttachmentUpdate {
+  attachmentKey: string;
+  libraryID: number;
+}
+
 export interface FigureGalleryImage {
   base64: string;
   mimeType: "image/png";

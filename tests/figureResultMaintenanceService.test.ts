@@ -10,6 +10,7 @@ import {
   FIGURE_RESULT_RECYCLE_RETENTION_MS,
   FigureResultMaintenanceService,
 } from "../src/services/results/figureResultMaintenanceService";
+import { acquireFigureResultAttachmentOperationLease } from "../src/services/results/figureResultAttachmentLocks";
 import {
   createFigureResultManifest,
   serializeFigureResultManifest,
@@ -348,6 +349,97 @@ test("quarantines whole attachments, reports approvals, and purges only expired 
       true,
       "unknown recycle schemas are never purged",
     );
+  } finally {
+    harness.restore();
+  }
+});
+
+test("binds whole-attachment recycle confirmation to exact state and publishes move and restore events", async () => {
+  const harness = installMaintenanceHarness();
+  const formula = makeResult(
+    makeCandidate({ comment: "(1)", tag: "Formula 1" }),
+  );
+  const changes: Array<{ attachmentKey: string; libraryID: number }> = [];
+  const service = new FigureResultMaintenanceService({
+    createOperationID: () => "operation-confirmed",
+    now: () => NOW,
+    onAttachmentChange: (target) => changes.push(target),
+  });
+  const target = { attachmentKey: "ATTACHMENT", libraryID: 4 };
+  const casePath = `/data/formula-forge/results/4/ATTACHMENT/formula-cases/${formula.id}.json`;
+  try {
+    harness.addAttachment(4, "ATTACHMENT", "DOC");
+    seedAttachment(harness, 4, "ATTACHMENT", [formula]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", formula.id), [4, 2]);
+    harness.writeText(casePath, JSON.stringify(makeApprovedCase(formula.id)));
+
+    const preview = await service.previewAttachmentQuarantine(target);
+    assert.equal(preview.resultCount, 1);
+    assert.equal(preview.approvedFormulaCount, 1);
+    assert.ok(preview.bytes > 0);
+
+    harness.writeText(
+      casePath,
+      JSON.stringify({
+        ...(makeApprovedCase(formula.id) as Record<string, unknown>),
+        revision: 3,
+        updatedAt: new Date(NOW + 1_000).toISOString(),
+      }),
+    );
+    const stale = await service.quarantineAttachments([
+      { ...target, expectedStateToken: preview.stateToken },
+    ]);
+    assert.equal(stale.quarantined, 0);
+    assert.equal(stale.failed[0]?.reason, "attachment-state-changed");
+    assert.equal(
+      harness.exists("/data/formula-forge/results/4/ATTACHMENT"),
+      true,
+    );
+    assert.deepEqual(changes, []);
+
+    const current = await service.previewAttachmentQuarantine(target);
+    const moved = await service.quarantineAttachments([
+      { ...target, expectedStateToken: current.stateToken },
+    ]);
+    assert.equal(moved.quarantined, 1);
+    assert.deepEqual(changes, [target]);
+
+    const restored = await service.restore("operation-confirmed");
+    assert.equal(restored.restored, 1);
+    assert.equal(restored.complete, true);
+    assert.deepEqual(changes, [target, target]);
+  } finally {
+    harness.restore();
+  }
+});
+
+test("whole-attachment recycle preview waits for the shared analysis lease", async () => {
+  const harness = installMaintenanceHarness();
+  const figure = makeResult(makeCandidate());
+  const service = new FigureResultMaintenanceService({ now: () => NOW });
+  let settled = false;
+  try {
+    harness.addAttachment(4, "ATTACHMENT", "DOC");
+    seedAttachment(harness, 4, "ATTACHMENT", [figure]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", figure.id), [1]);
+    const release = await acquireFigureResultAttachmentOperationLease(
+      4,
+      "ATTACHMENT",
+      undefined,
+      "/data",
+    );
+    const preview = service
+      .previewAttachmentQuarantine({
+        attachmentKey: "ATTACHMENT",
+        libraryID: 4,
+      })
+      .finally(() => {
+        settled = true;
+      });
+    await Promise.resolve();
+    assert.equal(settled, false);
+    release();
+    assert.equal((await preview).resultCount, 1);
   } finally {
     harness.restore();
   }

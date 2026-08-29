@@ -1,7 +1,6 @@
 import type {
   CleanupReport,
   FigureResultMaintenanceTarget,
-  StorageDocumentInventory,
   StorageDiagnostic,
   StorageInventory,
   StorageMaintenanceCandidate,
@@ -21,6 +20,7 @@ export interface StoragePreferencesOptions {
     FigureResultMaintenanceService,
     | "emptyRecycleBin"
     | "inspect"
+    | "previewQuarantineAttachments"
     | "quarantine"
     | "quarantineAttachments"
     | "restore"
@@ -184,7 +184,6 @@ export class StoragePreferencesController {
             documentInventory.documentTitle,
             this.formatUsage(documentInventory),
             documentTarget,
-            documentInventory,
             "storage-document-row",
           ),
         );
@@ -198,7 +197,6 @@ export class StoragePreferencesController {
               attachment.attachmentTitle,
               this.formatUsage(attachment),
               attachmentTarget,
-              attachment,
               "storage-attachment-row",
             ),
           );
@@ -212,19 +210,8 @@ export class StoragePreferencesController {
     title: string,
     meta: string,
     target: FigureResultMaintenanceTarget,
-    usage: Pick<StorageDocumentInventory, "bytes"> & {
-      approvedFormulaCount?: number;
-      attachments?: Array<{ approvedFormulaCount: number }>;
-    },
     className: string,
   ): HTMLElement {
-    const approvedFormulaCount =
-      usage.approvedFormulaCount ??
-      usage.attachments?.reduce(
-        (total, attachment) => total + attachment.approvedFormulaCount,
-        0,
-      ) ??
-      0;
     const button = this.html("button");
     button.type = "button";
     button.className = "storage-dynamic-action";
@@ -232,13 +219,7 @@ export class StoragePreferencesController {
     button.textContent = getString("preferences-storage-move-to-recycle");
     button.addEventListener(
       "click",
-      () =>
-        void this.quarantineTarget(
-          target,
-          title,
-          usage.bytes,
-          approvedFormulaCount,
-        ),
+      () => void this.quarantineTarget(target, title),
     );
     return this.createRow(title, meta, className, button);
   }
@@ -406,31 +387,35 @@ export class StoragePreferencesController {
   private async quarantineTarget(
     target: FigureResultMaintenanceTarget,
     title: string,
-    bytes: number,
-    approvedFormulaCount: number,
   ): Promise<void> {
-    if (
-      !this.window.confirm(
-        getString("preferences-storage-confirm-target", {
-          args: {
-            approved: approvedFormulaCount,
-            bytes: formatFileSize(bytes),
-            title,
-          },
-        }),
-      )
-    ) {
-      return;
-    }
-    if (
-      approvedFormulaCount > 0 &&
-      !this.confirmApprovedCleanup(approvedFormulaCount, bytes)
-    ) {
-      return;
-    }
-    await this.runCleanup(() =>
-      this.options.storageMaintenance.quarantineAttachments([target]),
-    );
+    await this.runCleanup(async () => {
+      const plan =
+        await this.options.storageMaintenance.previewQuarantineAttachments([
+          target,
+        ]);
+      if (
+        !this.window.confirm(
+          getString("preferences-storage-confirm-target", {
+            args: {
+              approved: plan.approvedFormulaCount,
+              bytes: formatFileSize(plan.bytes),
+              title,
+            },
+          }),
+        )
+      ) {
+        return undefined;
+      }
+      if (
+        plan.approvedFormulaCount > 0 &&
+        !this.confirmApprovedCleanup(plan.approvedFormulaCount, plan.bytes)
+      ) {
+        return undefined;
+      }
+      return this.options.storageMaintenance.quarantineAttachments(
+        plan.targets,
+      );
+    });
   }
 
   private async emptyRecycleBin(): Promise<void> {
@@ -477,10 +462,11 @@ export class StoragePreferencesController {
   }
 
   private async runCleanup(
-    action: () => Promise<CleanupReport>,
+    action: () => Promise<CleanupReport | undefined>,
   ): Promise<void> {
     await this.runAction(async () => {
       const report = await action();
+      if (!report) return;
       this.setStatus(
         report.failed.length ? "error" : "success",
         getString("preferences-storage-cleanup-result", {

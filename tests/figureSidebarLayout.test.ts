@@ -630,11 +630,16 @@ test("pins a complete card with an independent image URL", () => {
   assert.doesNotMatch(css, /formulaforge-pinned-card:focus-visible/);
 });
 
-test("clears the sidebar before local files without touching annotation mirrors", () => {
+test("confirms before releasing the sidebar and recycling whole-PDF results", () => {
   const panelClear = getSourceSection(
     panelSource,
     "  private async clearLocalResults()",
     "  private createAnalysisButton(",
+  );
+  const controllerConfirm = getSourceSection(
+    controllerSource,
+    "  private async confirmClearResults(",
+    "  private async clearResults(",
   );
   const controllerClear = getSourceSection(
     controllerSource,
@@ -644,14 +649,22 @@ test("clears the sidebar before local files without touching annotation mirrors"
 
   assert.match(panelClear, /this\.results = \[\]/);
   assert.ok(
+    panelClear.indexOf("await this.options.onConfirmClear") <
+      panelClear.indexOf("this.results = []"),
+  );
+  assert.ok(
     panelClear.indexOf("this.render()") <
-      panelClear.indexOf("await this.options.onClear()"),
+      panelClear.indexOf("await this.options.onClear(expectedStateToken)"),
   );
   assert.match(panelClear, /ownerWindow\.setTimeout\(resolve, 0\)/);
-  assert.match(
-    controllerClear,
-    /await this\.resultStore\.clear\(this\.requireAttachment\(reader\)\)/,
-  );
+  assert.match(controllerConfirm, /confirm-clear-results-recycle/);
+  assert.match(controllerConfirm, /previewAttachmentQuarantine/);
+  assert.match(controllerConfirm, /preview\.approvedFormulaCount/);
+  assert.match(controllerConfirm, /preview\.resultCount/);
+  assert.match(controllerClear, /quarantineAttachments\(\[/);
+  assert.match(controllerClear, /expectedStateToken/);
+  assert.doesNotMatch(controllerClear, /publishAttachmentChange/);
+  assert.doesNotMatch(controllerClear, /resultStore\.clear/);
   assert.doesNotMatch(controllerClear, /reloadSidebarResults/);
   assert.doesNotMatch(controllerClear, /refreshSidebarControls/);
   assert.doesNotMatch(controllerClear, /confirm\(/);

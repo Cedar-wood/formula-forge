@@ -7,6 +7,7 @@ export const FIGURE_RESULT_MIGRATION_BACKUP_DIRECTORY_NAME =
   "migration-backups";
 
 const attachmentLocks = new KeyedAsyncMutex<string>();
+const attachmentOperationLeases = new KeyedAsyncMutex<string>();
 const recycleOperationLocks = new KeyedAsyncMutex<string>();
 const ATTACHMENT_KEY_PATTERN = /^[A-Za-z0-9_-]+$/;
 const OPERATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -86,6 +87,26 @@ export function acquireFigureResultAttachmentLock(
   zoteroDataDirectory = Zotero.DataDirectory.dir,
 ): Promise<() => void> {
   return attachmentLocks.acquire(
+    getFigureResultAttachmentDirectory(
+      libraryID,
+      attachmentKey,
+      zoteroDataDirectory,
+    ),
+    signal,
+  );
+}
+
+/**
+ * Serializes whole-attachment operations such as analysis and recycle moves.
+ * Callers that also need the storage lock must acquire this lease first.
+ */
+export function acquireFigureResultAttachmentOperationLease(
+  libraryID: number,
+  attachmentKey: string,
+  signal?: AbortSignal,
+  zoteroDataDirectory = Zotero.DataDirectory.dir,
+): Promise<() => void> {
+  return attachmentOperationLeases.acquire(
     getFigureResultAttachmentDirectory(
       libraryID,
       attachmentKey,

@@ -185,6 +185,51 @@ test("reports a post-index failure with the loaded snapshot", async () => {
   assert.deepEqual(reported, [{ error, libraryID: 1, loadedSnapshot: loaded }]);
 });
 
+test("background gallery refresh commits without hiding or disabling the view", async () => {
+  const disabledStates: boolean[] = [];
+  const contexts: Array<{ background: boolean }> = [];
+  let loadingCount = 0;
+  const coordinator = new GalleryLibraryLoadCoordinator({
+    buildFilterOptions: async () => ({}),
+    commit: (_snapshot, _options, context) => contexts.push(context),
+    isSelectedLibrary: () => true,
+    loadSnapshot: async () => snapshot("maintenance"),
+    reportError: (error) => assert.fail(String(error)),
+    setControlsDisabled: (disabled) => disabledStates.push(disabled),
+    showLoading: () => loadingCount++,
+  });
+
+  const committed = await coordinator.load(1, { background: true });
+
+  assert.equal(committed, true);
+  assert.deepEqual(contexts, [{ background: true }]);
+  assert.deepEqual(disabledStates, []);
+  assert.equal(loadingCount, 0);
+});
+
+test("background gallery refresh reports its presentation context", async () => {
+  const error = new Error("maintenance refresh failed");
+  const contexts: Array<{ background: boolean } | undefined> = [];
+  const coordinator = new GalleryLibraryLoadCoordinator({
+    buildFilterOptions: async () => ({}),
+    commit: () => assert.fail("failed refresh must not commit"),
+    isSelectedLibrary: () => true,
+    loadSnapshot: async () => {
+      throw error;
+    },
+    reportError: (_error, _libraryID, _snapshot, context) => {
+      contexts.push(context);
+    },
+    setControlsDisabled: () => assert.fail("background refresh stays enabled"),
+    showLoading: () => assert.fail("background refresh stays visible"),
+  });
+
+  const committed = await coordinator.load(1, { background: true });
+
+  assert.equal(committed, false);
+  assert.deepEqual(contexts, [{ background: true }]);
+});
+
 function snapshot(id: string): FigureGallerySnapshot {
   return { entries: [], generatedAt: id, libraryID: 1 };
 }

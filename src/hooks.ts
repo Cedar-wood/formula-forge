@@ -29,7 +29,10 @@ import {
 } from "./services/formula/formulaProviderConfiguration";
 import { FormulaProviderWorkflow } from "./services/formula/formulaProviderWorkflow";
 import { parseFormulaBatchEntryID } from "./domain/formulaBatch";
-import type { FigureGalleryFormulaUpdate } from "./domain/figureGallery";
+import type {
+  FigureGalleryAttachmentUpdate,
+  FigureGalleryFormulaUpdate,
+} from "./domain/figureGallery";
 import type {
   FormulaLatexBatchDisclosure,
   FormulaLatexBatchProgress,
@@ -98,12 +101,14 @@ async function onStartup(): Promise<void> {
     saveImageAs: (entryID: string) => galleryExport.saveImageAs(entryID),
     subscribeFormulaLatex: (
       listener: (update: FigureGalleryFormulaUpdate) => void,
+      attachmentListener?: (update: FigureGalleryAttachmentUpdate) => void,
     ) =>
       subscribeGalleryFormulaChanges(
         resultStore,
         galleryIndex,
         listener,
         (error) => Zotero.logError(error),
+        attachmentListener,
       ),
   };
   addon.api.formulaReview = {
@@ -201,8 +206,13 @@ function recognizeFormulaEntries(
 
 async function onMainWindowLoad(win: Window): Promise<void> {
   if (controllers.has(win)) return;
-  const { formulaLatex, layoutAnalyzer, resultStore, reviewIndex } =
-    ensureServices();
+  const {
+    formulaLatex,
+    layoutAnalyzer,
+    maintenance,
+    resultStore,
+    reviewIndex,
+  } = ensureServices();
   const reviewController = new FormulaReviewController(win, (entryID) =>
     reviewIndex.requestFocus(entryID),
   );
@@ -212,6 +222,7 @@ async function onMainWindowLoad(win: Window): Promise<void> {
     formulaLatex,
     layoutAnalyzer,
     openFormulaReview: (entryID) => reviewController.open(entryID),
+    resultMaintenance: maintenance,
     resultStore,
   });
   controllers.set(win, controller);
@@ -340,7 +351,9 @@ function ensureServices(): HookServices {
   );
   const galleryIndex = new FigureGalleryIndex(resultStore);
   const galleryExport = new GalleryExportService(resultStore);
-  const maintenance = new FigureResultMaintenanceService();
+  const maintenance = new FigureResultMaintenanceService({
+    onAttachmentChange: (target) => resultStore.publishAttachmentChange(target),
+  });
   const layoutAnalyzer = new LayoutAnalyzer(resultStore);
   const formulaLatex = new FormulaLatexCoordinator(resultStore, {
     isAutoRecognitionEnabled: () =>

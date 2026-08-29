@@ -111,6 +111,37 @@ test("suppresses an older Gallery projection that finishes after a newer commit"
   ]);
 });
 
+test("projects only storage-maintenance attachment commits into Gallery reloads", () => {
+  let commit: ((event: FigureResultCommitEvent) => void) | undefined;
+  const attachmentUpdates: Array<{
+    attachmentKey: string;
+    libraryID: number;
+  }> = [];
+  subscribeGalleryFormulaChanges(
+    {
+      subscribeCommits: (listener) => {
+        commit = listener;
+        return () => undefined;
+      },
+    },
+    { loadEntry: async () => undefined },
+    () => assert.fail("attachment commits are not formula updates"),
+    (error) => assert.fail(error.message),
+    (update) => attachmentUpdates.push(update),
+  );
+
+  commit?.({ attachmentKey: "ATTACHMENT", libraryID: 1 });
+  commit?.({
+    attachmentKey: "ATTACHMENT",
+    libraryID: 1,
+    origin: "storage-maintenance",
+  });
+
+  assert.deepEqual(attachmentUpdates, [
+    { attachmentKey: "ATTACHMENT", libraryID: 1 },
+  ]);
+});
+
 function formulaEntry(
   formulaStatus: NonNullable<FigureGalleryEntry["formulaStatus"]>,
   formulaHumanApproved: boolean,

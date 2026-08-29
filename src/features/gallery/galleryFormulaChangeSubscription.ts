@@ -1,4 +1,7 @@
-import type { FigureGalleryFormulaUpdate } from "../../domain/figureGallery";
+import type {
+  FigureGalleryAttachmentUpdate,
+  FigureGalleryFormulaUpdate,
+} from "../../domain/figureGallery";
 import type { FigureGalleryIndex } from "../../services/results/figureGalleryIndex";
 import type {
   FigureResultCommitEvent,
@@ -18,11 +21,21 @@ export function subscribeGalleryFormulaChanges(
   galleryIndex: GalleryChangeIndex,
   listener: (update: FigureGalleryFormulaUpdate) => void,
   reportError: (error: Error) => void,
+  attachmentListener?: (update: FigureGalleryAttachmentUpdate) => void,
 ): () => void {
   const generations = new Map<string, number>();
   let disposed = false;
   const projectCommit = (event: FigureResultCommitEvent): void => {
-    if (!event.resultID) return;
+    if (disposed) return;
+    if (!event.resultID) {
+      if (event.origin === "storage-maintenance") {
+        attachmentListener?.({
+          attachmentKey: event.attachmentKey,
+          libraryID: event.libraryID,
+        });
+      }
+      return;
+    }
     const entryID = `${event.libraryID}:${event.attachmentKey}:${event.resultID}`;
     const generation = (generations.get(entryID) ?? 0) + 1;
     generations.set(entryID, generation);

@@ -370,6 +370,76 @@ test("clears recognition loading state after the Reader document changes", async
   panel.dispose();
 });
 
+test("keeps displayed results and performs no recycle move when clear is cancelled", async () => {
+  const result = createResult("retained");
+  let clearCalls = 0;
+  let timerCalls = 0;
+  const panel = createPanel(async () => createPreview(), {
+    onClear: async () => {
+      clearCalls++;
+    },
+    onConfirmClear: async (results) => {
+      assert.deepEqual(results, [result]);
+      return undefined;
+    },
+    ownerWindow: {
+      clearTimeout: () => undefined,
+      setTimeout: () => {
+        timerCalls++;
+        return 1;
+      },
+    } as unknown as Window,
+  });
+  const internals = panel as unknown as {
+    clearLocalResults(): Promise<void>;
+    clearingResults: boolean;
+    results?: readonly StoredFigureResult[];
+  };
+  internals.results = [result];
+
+  await internals.clearLocalResults();
+
+  assert.deepEqual(internals.results, [result]);
+  assert.equal(internals.clearingResults, false);
+  assert.equal(clearCalls, 0);
+  assert.equal(timerCalls, 0);
+  panel.dispose();
+});
+
+test("releases displayed result images before moving a confirmed PDF to recycle", async () => {
+  const result = createResult("recycled");
+  const events: string[] = [];
+  const panel = createPanel(async () => createPreview(), {
+    onClear: async () => {
+      assert.deepEqual(internals?.results, []);
+      events.push("move");
+    },
+    onConfirmClear: async () => {
+      events.push("confirm");
+      return "state-token";
+    },
+    ownerWindow: {
+      clearTimeout: () => undefined,
+      setTimeout: (callback: () => void) => {
+        events.push("release-frame");
+        callback();
+        return 1;
+      },
+    } as unknown as Window,
+  });
+  const internals = panel as unknown as {
+    clearLocalResults(): Promise<void>;
+    results?: readonly StoredFigureResult[];
+  };
+  internals.results = [result];
+
+  await internals.clearLocalResults();
+
+  assert.deepEqual(events, ["confirm", "release-frame", "move"]);
+  assert.deepEqual(internals.results, []);
+  panel.dispose();
+});
+
 test("passes displayed translations to single and bulk note exports", async () => {
   const first = createResult("first");
   const second = createResult("second");
@@ -416,6 +486,7 @@ function createPanel(
     onCacheTranslations: async () => new Map(),
     onCancelAnalysis: () => {},
     onClear: async () => {},
+    onConfirmClear: async () => "state-token",
     onCopyImage: async () => {},
     onCopyLatex: async (result) => result,
     onCorrectRegion: async () => undefined,

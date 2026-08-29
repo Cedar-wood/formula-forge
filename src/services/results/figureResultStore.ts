@@ -68,9 +68,34 @@ export interface FigureResultStoreOptions {
   analysisIdentity?: FigureResultAnalysisIdentity;
 }
 
+export interface FigureResultRemoveOptions {
+  /**
+   * Optimistic guard for formula history. `null` requires that no case exists;
+   * omission keeps the legacy, unguarded removal behavior.
+   */
+  expectedFormulaCaseRevision?: number | null;
+}
+
+export class FigureResultFormulaCaseRevisionConflictError extends Error {
+  public readonly actualRevision: number | null;
+  public readonly expectedRevision: number | null;
+
+  constructor(
+    resultID: string,
+    expectedRevision: number | null,
+    actualRevision: number | null,
+  ) {
+    super(`Formula case changed before result removal: ${resultID}`);
+    this.name = "FigureResultFormulaCaseRevisionConflictError";
+    this.actualRevision = actualRevision;
+    this.expectedRevision = expectedRevision;
+  }
+}
+
 export interface FigureResultCommitEvent {
   attachmentKey: string;
   libraryID: number;
+  origin?: "storage-maintenance";
   resultID?: string;
 }
 
@@ -150,6 +175,13 @@ export class FigureResultStore {
   public subscribeCommits(listener: FigureResultCommitListener): () => void {
     this.commitListeners.add(listener);
     return () => this.commitListeners.delete(listener);
+  }
+
+  /** Publishes an attachment-wide change committed by a storage service. */
+  public publishAttachmentChange(
+    target: Pick<FigureResultCommitEvent, "attachmentKey" | "libraryID">,
+  ): void {
+    this.notifyCommitEvent({ ...target, origin: "storage-maintenance" });
   }
 
   /** Recovers only operation directories recorded under migration-backups. */
@@ -1167,12 +1199,24 @@ export class FigureResultStore {
   public async remove(
     item: Zotero.Item,
     resultID: string,
+    options: FigureResultRemoveOptions = {},
   ): Promise<StoredFigureResult | undefined> {
     const release = await this.acquireAttachmentLock(item);
     try {
       const manifest = await this.readManifest(item);
       const removed = manifest.results.find((result) => result.id === resultID);
       if (!removed) return undefined;
+      if (options.expectedFormulaCaseRevision !== undefined) {
+        const actualRevision =
+          manifest.formulaCases.get(resultID)?.revision ?? null;
+        if (actualRevision !== options.expectedFormulaCaseRevision) {
+          throw new FigureResultFormulaCaseRevisionConflictError(
+            resultID,
+            options.expectedFormulaCaseRevision,
+            actualRevision,
+          );
+        }
+      }
       const results = manifest.results.filter(
         (result) => result.id !== resultID,
       );
@@ -1713,12 +1757,21 @@ export class FigureResultStore {
     return acquireFigureResultAttachmentLock(item.libraryID, item.key, signal);
   }
 
-  private notifyCommit(item: Zotero.Item, resultID?: string): void {
+  private notifyCommit(
+    item: Zotero.Item,
+    resultID?: string,
+    origin?: FigureResultCommitEvent["origin"],
+  ): void {
     const event: FigureResultCommitEvent = {
       attachmentKey: item.key,
       libraryID: item.libraryID,
+      ...(origin ? { origin } : {}),
       ...(resultID ? { resultID } : {}),
     };
+    this.notifyCommitEvent(event);
+  }
+
+  private notifyCommitEvent(event: FigureResultCommitEvent): void {
     for (const listener of this.commitListeners) {
       try {
         listener(event);

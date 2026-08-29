@@ -31,9 +31,12 @@ import {
 import { FormulaLatexServiceError } from "../../services/formula/formulaLatexService";
 import { LayoutAnalyzer } from "../../services/layout/layoutAnalyzer";
 import {
+  FigureResultFormulaCaseRevisionConflictError,
   FigureResultStore,
+  type FigureResultCommitEvent,
   type StoredFigureResult,
 } from "../../services/results/figureResultStore";
+import { FigureResultMaintenanceService } from "../../services/results/figureResultMaintenanceService";
 import { isCancellationError } from "../../utils/cancellation";
 import { bytesToDataURL } from "../../utils/dataURL";
 import { getString } from "../../utils/locale";
@@ -62,7 +65,12 @@ export class FigureReaderController {
   private readonly formulaLatex: FormulaLatexCoordinator;
   private readonly ownsFormulaLatex: boolean;
   private readonly unsubscribeFormulaLatex: () => void;
+  private readonly unsubscribeResultCommits: () => void;
   private readonly ownsLayoutAnalyzer: boolean;
+  private resultMaintenance?: Pick<
+    FigureResultMaintenanceService,
+    "previewAttachmentQuarantine" | "quarantineAttachments"
+  >;
   private readonly readerDocuments = new Map<
     PdfReader,
     ReaderDocumentRegistration
@@ -85,6 +93,10 @@ export class FigureReaderController {
       layoutAnalyzer: LayoutAnalyzer;
       openFormulaReview?: (entryID: string) => void;
       readerHost?: ReaderHostAdapter;
+      resultMaintenance?: Pick<
+        FigureResultMaintenanceService,
+        "previewAttachmentQuarantine" | "quarantineAttachments"
+      >;
       resultStore: FigureResultStore;
     },
   ) {
@@ -96,10 +108,17 @@ export class FigureReaderController {
       new FormulaLatexCoordinator(this.resultStore);
     this.openFormulaReview = dependencies?.openFormulaReview;
     this.readerHost = dependencies?.readerHost ?? readerHostAdapter;
+    this.resultMaintenance = dependencies?.resultMaintenance;
     this.ownsFormulaLatex = dependencies?.formulaLatex === undefined;
     this.unsubscribeFormulaLatex = this.formulaLatex.subscribe((update) =>
       this.handleFormulaLatexUpdate(update),
     );
+    this.unsubscribeResultCommits =
+      typeof this.resultStore.subscribeCommits === "function"
+        ? this.resultStore.subscribeCommits((event) =>
+            this.handleResultStoreCommit(event),
+          )
+        : () => undefined;
     this.outputService = new FigureOutputService(this.resultStore);
     this.ownsLayoutAnalyzer = dependencies === undefined;
   }
@@ -164,6 +183,7 @@ export class FigureReaderController {
     for (const controller of this.activeAnalyses.values()) controller.abort();
     this.activeAnalyses.clear();
     this.unsubscribeFormulaLatex();
+    this.unsubscribeResultCommits();
     if (this.ownsFormulaLatex) this.formulaLatex.dispose();
     if (this.ownsLayoutAnalyzer) this.layoutAnalyzer.dispose();
     if (this.hydrateTimeoutID !== undefined) {
@@ -342,8 +362,56 @@ export class FigureReaderController {
     }
   }
 
-  private async clearResults(reader: PdfReader): Promise<void> {
-    await this.resultStore.clear(this.requireAttachment(reader));
+  private async confirmClearResults(
+    reader: PdfReader,
+    results: readonly StoredFigureResult[],
+  ): Promise<string | undefined> {
+    const attachment = this.requireAttachment(reader);
+    const preview =
+      await this.getResultMaintenance().previewAttachmentQuarantine({
+        attachmentKey: attachment.key,
+        libraryID: attachment.libraryID,
+      });
+    if (preview.resultCount !== results.length) {
+      this.sidebarPanels.get(reader)?.reloadResults();
+      this.win.alert(getString("error-recycle-results-changed"));
+      return undefined;
+    }
+    const confirmed = this.win.confirm(
+      getString("confirm-clear-results-recycle", {
+        args: {
+          approved: preview.approvedFormulaCount,
+          count: preview.resultCount,
+        },
+      }),
+    );
+    return confirmed ? preview.stateToken : undefined;
+  }
+
+  private async clearResults(
+    reader: PdfReader,
+    expectedStateToken: string,
+  ): Promise<void> {
+    const attachment = this.requireAttachment(reader);
+    const report = await this.getResultMaintenance().quarantineAttachments([
+      {
+        attachmentKey: attachment.key,
+        expectedStateToken,
+        libraryID: attachment.libraryID,
+      },
+    ]);
+    if (report.quarantined !== 1) {
+      this.win.alert(
+        getString(
+          report.failed.some(
+            ({ reason }) => reason === "attachment-state-changed",
+          )
+            ? "error-recycle-results-changed"
+            : "error-recycle-results-failed",
+        ),
+      );
+      throw new Error("The PDF results were not moved to the recycle bin");
+    }
   }
 
   private async removeResult(
@@ -352,7 +420,37 @@ export class FigureReaderController {
   ): Promise<void> {
     if (!this.win.confirm(getString("confirm-remove-one"))) return;
     const attachment = this.requireAttachment(reader);
-    await this.resultStore.remove(attachment, result.id);
+    let expectedFormulaCaseRevision: number | null | undefined;
+    if (result.kind === "formula") {
+      const formulaCase = await this.resultStore.readFormulaCase(
+        attachment,
+        result.id,
+      );
+      expectedFormulaCaseRevision = formulaCase?.revision ?? null;
+      if (
+        formulaCase !== undefined &&
+        isFormulaCaseHumanApproved(formulaCase) &&
+        !this.win.confirm(getString("confirm-remove-approved-formula"))
+      ) {
+        return;
+      }
+    }
+    try {
+      await this.resultStore.remove(
+        attachment,
+        result.id,
+        expectedFormulaCaseRevision === undefined
+          ? undefined
+          : { expectedFormulaCaseRevision },
+      );
+    } catch (error) {
+      if (!(error instanceof FigureResultFormulaCaseRevisionConflictError)) {
+        throw error;
+      }
+      this.sidebarPanels.get(reader)?.reloadResults();
+      this.win.alert(getString("error-remove-stale-formula"));
+      return;
+    }
     try {
       await removeGeneratedAnnotationForCandidate(attachment, result);
     } finally {
@@ -620,7 +718,9 @@ export class FigureReaderController {
         onCancelAnalysis: () => this.cancelAnalysis(reader),
         onCacheTranslations: (contextKey, updates) =>
           this.resultStore.saveTranslations(attachment, contextKey, updates),
-        onClear: () => this.clearResults(reader),
+        onClear: (expectedStateToken) =>
+          this.clearResults(reader, expectedStateToken),
+        onConfirmClear: (results) => this.confirmClearResults(reader, results),
         onCopyImage: (result) => this.copyResultImage(reader, result),
         onConfirmLatexCopy: (result) =>
           this.confirmResultLatexCopy(reader, result),
@@ -697,6 +797,29 @@ export class FigureReaderController {
         panel.updateFormulaLatex(update.result);
       }
     }
+  }
+
+  private handleResultStoreCommit(event: FigureResultCommitEvent): void {
+    if (event.origin !== "storage-maintenance") return;
+    for (const [reader, panel] of this.sidebarPanels) {
+      const attachment = this.readerHost.getAttachment(reader);
+      if (
+        attachment?.libraryID === event.libraryID &&
+        attachment.key === event.attachmentKey
+      ) {
+        panel.reloadResults();
+      }
+    }
+  }
+
+  private getResultMaintenance(): Pick<
+    FigureResultMaintenanceService,
+    "previewAttachmentQuarantine" | "quarantineAttachments"
+  > {
+    return (this.resultMaintenance ??= new FigureResultMaintenanceService({
+      onAttachmentChange: (target) =>
+        this.resultStore.publishAttachmentChange(target),
+    }));
   }
 
   private registerReaderDocument(reader: PdfReader, document: Document): void {

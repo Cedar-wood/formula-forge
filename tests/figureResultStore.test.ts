@@ -9,6 +9,7 @@ import {
 import type { AnnotationCandidate } from "../src/domain/layout";
 import {
   DEFAULT_FIGURE_RESULT_ANALYSIS_IDENTITY,
+  FigureResultFormulaCaseRevisionConflictError,
   FigureResultStore,
 } from "../src/services/results/figureResultStore";
 import { OperationCancelledError } from "../src/utils/cancellation";
@@ -78,6 +79,10 @@ test("publishes one attachment commit stream for manifest and formula changes", 
       source: "recognition",
     });
     await store.clear(harness.item);
+    store.publishAttachmentChange({
+      attachmentKey: harness.item.key,
+      libraryID: harness.item.libraryID,
+    });
 
     assert.deepEqual(commits, [
       { attachmentKey: "ATTACHMENT", libraryID: 4 },
@@ -87,6 +92,11 @@ test("publishes one attachment commit stream for manifest and formula changes", 
         resultID: seeded.results[0].id,
       },
       { attachmentKey: "ATTACHMENT", libraryID: 4 },
+      {
+        attachmentKey: "ATTACHMENT",
+        libraryID: 4,
+        origin: "storage-maintenance",
+      },
     ]);
   } finally {
     unsubscribe();
@@ -776,6 +786,83 @@ test("clear removes the attachment's local manifest and images", async () => {
     assert.equal(harness.io.exists(getManifestPath()), false);
     assert.equal(harness.io.exists(imagePath), false);
     assert.deepEqual(await store.list(harness.item), []);
+  } finally {
+    harness.restore();
+  }
+});
+
+test("formula removal rejects an approval revision changed after confirmation without deleting data", async () => {
+  const harness = installStoreHarness();
+  const store = new FigureResultStore();
+  const candidate = makeCandidate({ comment: "(1)", tag: "Formula 1" });
+
+  try {
+    const seeded = await store.reconcilePage(
+      harness.item,
+      0,
+      [candidate],
+      [bytes(1, 2, 3)],
+      "replace-page",
+    );
+    const result = seeded.results[0];
+    const input = await store.readFormulaRecognitionInput(
+      harness.item,
+      result.id,
+    );
+    assert.ok(input);
+    const recognized = await store.appendFormulaCandidate(
+      harness.item,
+      result.id,
+      {
+        candidateId: "candidate-primary",
+        expectedImageIdentity: input.imageIdentity,
+        expectedRevision: input.caseRevision,
+        latex: "x^2",
+        source: "recognition",
+      },
+    );
+    assert.equal(recognized?.formulaCase.revision, 1);
+    const observedRevision = recognized!.formulaCase.revision;
+    const approved = await store.approveFormulaCandidate(
+      harness.item,
+      result.id,
+      {
+        candidateId: "candidate-primary",
+        expectedImageIdentity: input.imageIdentity,
+        expectedRevision: observedRevision,
+        reviewId: "review-primary",
+      },
+    );
+    assert.equal(approved?.formulaCase.revision, 2);
+    const textWritesBeforeRemoval = harness.io.operations.textWrites.length;
+
+    await assert.rejects(
+      store.remove(harness.item, result.id, {
+        expectedFormulaCaseRevision: observedRevision,
+      }),
+      (error: unknown) => {
+        assert.ok(
+          error instanceof FigureResultFormulaCaseRevisionConflictError,
+        );
+        assert.equal(error.expectedRevision, 1);
+        assert.equal(error.actualRevision, 2);
+        return true;
+      },
+    );
+
+    assert.equal(
+      harness.io.operations.textWrites.length,
+      textWritesBeforeRemoval,
+    );
+    assert.equal(harness.io.exists(result.imagePath), true);
+    assert.deepEqual(
+      (await store.list(harness.item)).map(({ id }) => id),
+      [result.id],
+    );
+    assert.equal(
+      (await store.readFormulaCase(harness.item, result.id))?.status,
+      "approved",
+    );
   } finally {
     harness.restore();
   }

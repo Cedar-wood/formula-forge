@@ -91,7 +91,23 @@ export interface StorageInventory extends StorageUsageSummary {
 
 export interface AttachmentMaintenanceTarget {
   attachmentKey: string;
+  /** Non-persistent token used to reject a whole-attachment recycle race. */
+  expectedStateToken?: string;
   libraryID: number;
+}
+
+export interface AttachmentRecyclePreview {
+  approvedFormulaCount: number;
+  bytes: number;
+  resultCount: number;
+  stateToken: string;
+}
+
+export interface AttachmentRecyclePlan {
+  approvedFormulaCount: number;
+  bytes: number;
+  resultCount: number;
+  targets: AttachmentMaintenanceTarget[];
 }
 
 export interface DocumentMaintenanceTarget {
@@ -106,6 +122,7 @@ export type FigureResultMaintenanceTarget =
 export interface MaintenanceFailure {
   error: string;
   id: string;
+  reason?: "attachment-state-changed";
 }
 
 export interface CleanupReport {

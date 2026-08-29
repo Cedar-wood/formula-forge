@@ -1,6 +1,8 @@
 import {
   FIGURE_RESULT_RECYCLE_SCHEMA_VERSION,
   type AttachmentMaintenanceTarget,
+  type AttachmentRecyclePlan,
+  type AttachmentRecyclePreview,
   type CleanupReport,
   type FigureResultMaintenanceTarget,
   type MaintenanceFailure,
@@ -24,6 +26,7 @@ import {
 import { isFormulaCaseHumanApproved } from "../../domain/formulaCases";
 import {
   acquireFigureResultAttachmentLock,
+  acquireFigureResultAttachmentOperationLease,
   acquireFigureResultRecycleOperationLock,
   assertFigureResultAttachmentIdentity,
   assertFigureResultRecycleOperationID,
@@ -41,6 +44,8 @@ import {
 export { FIGURE_RESULT_RECYCLE_SCHEMA_VERSION } from "../../domain/figureResultMaintenance";
 export type {
   AttachmentMaintenanceTarget,
+  AttachmentRecyclePlan,
+  AttachmentRecyclePreview,
   CleanupReport,
   DocumentMaintenanceTarget,
   FigureResultMaintenanceTarget,
@@ -83,6 +88,7 @@ export interface FigureResultMaintenanceServiceOptions {
   ) => Promise<FigureResultAttachmentInfo | undefined>;
   isPathSafe?: (path: string) => boolean | Promise<boolean>;
   now?: () => number;
+  onAttachmentChange?: (target: AttachmentMaintenanceTarget) => void;
   reveal?: (path: string) => void | Promise<void>;
   scanConcurrency?: number;
   zoteroDataDirectory?: string;
@@ -151,6 +157,12 @@ interface PlannedQuarantine {
   revalidate(): Promise<void>;
 }
 
+interface PreparedAttachmentQuarantine {
+  entry: RecycleOperationEntry;
+  resultCount: number;
+  stateToken: string;
+}
+
 interface StoredScan {
   candidates: Map<string, CandidateSnapshot>;
   token: string;
@@ -175,6 +187,9 @@ export class FigureResultMaintenanceService {
   ) => Promise<FigureResultAttachmentInfo | undefined>;
   private readonly isPathSafe?: (path: string) => boolean | Promise<boolean>;
   private readonly now: () => number;
+  private readonly onAttachmentChange?: (
+    target: AttachmentMaintenanceTarget,
+  ) => void;
   private readonly reveal: (path: string) => void | Promise<void>;
   private readonly scanConcurrency: number;
   private readonly zoteroDataDirectory: string;
@@ -194,6 +209,7 @@ export class FigureResultMaintenanceService {
     this.zoteroDataDirectory =
       options.zoteroDataDirectory ?? Zotero.DataDirectory.dir;
     this.now = options.now ?? Date.now;
+    this.onAttachmentChange = options.onAttachmentChange;
     this.createOperationID =
       options.createOperationID ?? (() => createRecordID("cleanup"));
     this.getAttachment = options.getAttachment ?? getZoteroAttachmentInfo;
@@ -414,7 +430,14 @@ export class FigureResultMaintenanceService {
     for (const target of attachmentTargets.targets) {
       throwIfAborted(signal);
       const id = `${target.libraryID}/${target.attachmentKey}`;
+      let releaseOperation: (() => void) | undefined;
       try {
+        releaseOperation = await acquireFigureResultAttachmentOperationLease(
+          target.libraryID,
+          target.attachmentKey,
+          signal,
+          this.zoteroDataDirectory,
+        );
         const release = await acquireFigureResultAttachmentLock(
           target.libraryID,
           target.attachmentKey,
@@ -426,21 +449,26 @@ export class FigureResultMaintenanceService {
             target,
             signal,
           );
+          assertExpectedAttachmentState(target, prepared);
           planned.push({
-            entry: prepared,
+            entry: prepared.entry,
             revalidate: async () => {
               const current = await this.prepareAttachmentQuarantine(
                 target,
                 signal,
               );
-              assertEvidenceMatches(prepared, current);
+              assertExpectedAttachmentState(target, current);
+              assertAttachmentStateMatches(prepared, current);
+              assertEvidenceMatches(prepared.entry, current.entry);
             },
           });
         } finally {
           release();
         }
       } catch (error) {
-        failed.push({ error: toError(error).message, id });
+        failed.push(maintenanceFailure(error, id));
+      } finally {
+        releaseOperation?.();
       }
     }
 
@@ -452,6 +480,79 @@ export class FigureResultMaintenanceService {
     );
     if (report.quarantined > 0) this.latestScan = undefined;
     return report;
+  }
+
+  public async previewAttachmentQuarantine(
+    target: AttachmentMaintenanceTarget,
+    signal?: AbortSignal,
+  ): Promise<AttachmentRecyclePreview> {
+    assertFigureResultAttachmentIdentity(
+      target.libraryID,
+      target.attachmentKey,
+    );
+    const releaseOperation = await acquireFigureResultAttachmentOperationLease(
+      target.libraryID,
+      target.attachmentKey,
+      signal,
+      this.zoteroDataDirectory,
+    );
+    try {
+      const releaseAttachment = await acquireFigureResultAttachmentLock(
+        target.libraryID,
+        target.attachmentKey,
+        signal,
+        this.zoteroDataDirectory,
+      );
+      try {
+        const prepared = await this.prepareAttachmentQuarantine(target, signal);
+        return {
+          approvedFormulaCount: prepared.entry.approvedFormulaCount,
+          bytes: prepared.entry.bytes,
+          resultCount: prepared.resultCount,
+          stateToken: prepared.stateToken,
+        };
+      } finally {
+        releaseAttachment();
+      }
+    } finally {
+      releaseOperation();
+    }
+  }
+
+  public async previewQuarantineAttachments(
+    targets: readonly FigureResultMaintenanceTarget[],
+    signal?: AbortSignal,
+  ): Promise<AttachmentRecyclePlan> {
+    const normalizedTargets = deduplicateTargets(targets);
+    const resolved = await this.resolveAttachmentTargets(
+      normalizedTargets,
+      signal,
+    );
+    if (resolved.failed.length || resolved.targets.length === 0) {
+      throw new Error("The selected result storage could not be prepared");
+    }
+    const previews = await Promise.all(
+      resolved.targets.map(async (target) => ({
+        preview: await this.previewAttachmentQuarantine(target, signal),
+        target,
+      })),
+    );
+    return {
+      approvedFormulaCount: previews.reduce(
+        (sum, { preview }) => sum + preview.approvedFormulaCount,
+        0,
+      ),
+      bytes: previews.reduce((sum, { preview }) => sum + preview.bytes, 0),
+      resultCount: previews.reduce(
+        (sum, { preview }) => sum + preview.resultCount,
+        0,
+      ),
+      targets: previews.map(({ preview, target }) => ({
+        attachmentKey: target.attachmentKey,
+        expectedStateToken: preview.stateToken,
+        libraryID: target.libraryID,
+      })),
+    };
   }
 
   public async restore(operationID: string): Promise<RestoreReport> {
@@ -470,51 +571,69 @@ export class FigureResultMaintenanceService {
       for (const entry of operation.entries) {
         const payloadPath = this.payloadPath(operationID, entry.relativePath);
         if (!(await IOUtils.exists(payloadPath))) continue;
-        const releaseAttachment = await acquireFigureResultAttachmentLock(
-          entry.libraryID,
-          entry.attachmentKey,
-          undefined,
-          this.zoteroDataDirectory,
-        );
+        const releaseOperationLease =
+          entry.kind === "attachment"
+            ? await acquireFigureResultAttachmentOperationLease(
+                entry.libraryID,
+                entry.attachmentKey,
+                undefined,
+                this.zoteroDataDirectory,
+              )
+            : undefined;
         try {
-          const destination = this.absoluteResultPath(entry.relativePath);
+          const releaseAttachment = await acquireFigureResultAttachmentLock(
+            entry.libraryID,
+            entry.attachmentKey,
+            undefined,
+            this.zoteroDataDirectory,
+          );
           try {
-            await this.assertSafePath(payloadPath);
-            await this.assertPayloadEvidence(payloadPath, entry);
-            await this.assertSafePathParent(destination);
-          } catch (error) {
-            conflicts.push({
-              reason: "unsafe-path",
-              relativePath: entry.relativePath,
-            });
-            continue;
-          }
-          if (await IOUtils.exists(destination)) {
-            conflicts.push({
-              reason: "destination-exists",
-              relativePath: entry.relativePath,
-            });
-            continue;
-          }
-          try {
-            const parent = pathParent(destination);
-            if (!parent) throw new Error("Restore destination has no parent");
-            await IOUtils.makeDirectory(parent, {
-              createAncestors: true,
-              ignoreExisting: true,
-            });
-            await this.assertSafePathParent(destination);
-            await IOUtils.move(payloadPath, destination, { noOverwrite: true });
-            restored++;
-            bytes += entry.bytes;
-          } catch (error) {
-            failed.push({
-              error: toError(error).message,
-              id: entry.relativePath,
-            });
+            const destination = this.absoluteResultPath(entry.relativePath);
+            try {
+              await this.assertSafePath(payloadPath);
+              await this.assertPayloadEvidence(payloadPath, entry);
+              await this.assertSafePathParent(destination);
+            } catch (error) {
+              conflicts.push({
+                reason: "unsafe-path",
+                relativePath: entry.relativePath,
+              });
+              continue;
+            }
+            if (await IOUtils.exists(destination)) {
+              conflicts.push({
+                reason: "destination-exists",
+                relativePath: entry.relativePath,
+              });
+              continue;
+            }
+            try {
+              const parent = pathParent(destination);
+              if (!parent) {
+                throw new Error("Restore destination has no parent");
+              }
+              await IOUtils.makeDirectory(parent, {
+                createAncestors: true,
+                ignoreExisting: true,
+              });
+              await this.assertSafePathParent(destination);
+              await IOUtils.move(payloadPath, destination, {
+                noOverwrite: true,
+              });
+              restored++;
+              bytes += entry.bytes;
+              this.notifyAttachmentChanges([entry]);
+            } catch (error) {
+              failed.push({
+                error: toError(error).message,
+                id: entry.relativePath,
+              });
+            }
+          } finally {
+            releaseAttachment();
           }
         } finally {
-          releaseAttachment();
+          releaseOperationLease?.();
         }
       }
 
@@ -1012,34 +1131,53 @@ export class FigureResultMaintenanceService {
       for (const candidate of planned) {
         throwIfAborted(signal);
         const { entry } = candidate;
-        const release = await acquireFigureResultAttachmentLock(
-          entry.libraryID,
-          entry.attachmentKey,
-          signal,
-          this.zoteroDataDirectory,
-        );
+        const releaseOperationLease =
+          entry.kind === "attachment"
+            ? await acquireFigureResultAttachmentOperationLease(
+                entry.libraryID,
+                entry.attachmentKey,
+                signal,
+                this.zoteroDataDirectory,
+              )
+            : undefined;
         try {
-          await candidate.revalidate();
-          const source = this.absoluteResultPath(entry.relativePath);
-          const destination = this.payloadPath(operationID, entry.relativePath);
-          await this.assertSafePath(source);
-          await this.assertSafePathParent(destination);
-          if (await IOUtils.exists(destination)) {
-            throw new Error("Recycle destination already exists");
+          let movedEntry: RecycleOperationEntry | undefined;
+          const release = await acquireFigureResultAttachmentLock(
+            entry.libraryID,
+            entry.attachmentKey,
+            signal,
+            this.zoteroDataDirectory,
+          );
+          try {
+            await candidate.revalidate();
+            const source = this.absoluteResultPath(entry.relativePath);
+            const destination = this.payloadPath(
+              operationID,
+              entry.relativePath,
+            );
+            await this.assertSafePath(source);
+            await this.assertSafePathParent(destination);
+            if (await IOUtils.exists(destination)) {
+              throw new Error("Recycle destination already exists");
+            }
+            const parent = pathParent(destination);
+            if (!parent) throw new Error("Recycle destination has no parent");
+            await IOUtils.makeDirectory(parent, {
+              createAncestors: true,
+              ignoreExisting: true,
+            });
+            await this.assertSafePathParent(destination);
+            await IOUtils.move(source, destination, { noOverwrite: true });
+            moved.push(entry);
+            movedEntry = entry;
+          } finally {
+            release();
           }
-          const parent = pathParent(destination);
-          if (!parent) throw new Error("Recycle destination has no parent");
-          await IOUtils.makeDirectory(parent, {
-            createAncestors: true,
-            ignoreExisting: true,
-          });
-          await this.assertSafePathParent(destination);
-          await IOUtils.move(source, destination, { noOverwrite: true });
-          moved.push(entry);
+          if (movedEntry) this.notifyAttachmentChanges([movedEntry]);
         } catch (error) {
-          failed.push({ error: toError(error).message, id: entry.sourceID });
+          failed.push(maintenanceFailure(error, entry.sourceID));
         } finally {
-          release();
+          releaseOperationLease?.();
         }
       }
 
@@ -1082,10 +1220,31 @@ export class FigureResultMaintenanceService {
     }
   }
 
+  private notifyAttachmentChanges(
+    entries: readonly RecycleOperationEntry[],
+  ): void {
+    if (!this.onAttachmentChange) return;
+    const notified = new Set<string>();
+    for (const entry of entries) {
+      if (entry.kind !== "attachment") continue;
+      const identity = `${entry.libraryID}:${entry.attachmentKey}`;
+      if (notified.has(identity)) continue;
+      notified.add(identity);
+      try {
+        this.onAttachmentChange({
+          attachmentKey: entry.attachmentKey,
+          libraryID: entry.libraryID,
+        });
+      } catch (error) {
+        Zotero.logError(toError(error));
+      }
+    }
+  }
+
   private async prepareAttachmentQuarantine(
     target: AttachmentMaintenanceTarget,
     signal?: AbortSignal,
-  ): Promise<RecycleOperationEntry> {
+  ): Promise<PreparedAttachmentQuarantine> {
     assertFigureResultAttachmentIdentity(
       target.libraryID,
       target.attachmentKey,
@@ -1111,27 +1270,28 @@ export class FigureResultMaintenanceService {
       `results/${target.libraryID}/${target.attachmentKey}`,
       signal,
     );
-    const manifest = await this.readCurrentManifest(
+    const recycleState = await this.readAttachmentRecycleState(
       target.libraryID,
       target.attachmentKey,
-    );
-    const approvedFormulaCount = await this.countApprovedFormulas(
-      target.libraryID,
-      target.attachmentKey,
-      manifest,
+      info.documentItemKey,
+      tree.fingerprint,
     );
     const stat = await IOUtils.stat(path);
     return {
-      approvedFormulaCount,
-      attachmentKey: target.attachmentKey,
-      bytes: tree.bytes,
-      documentItemKey: info.documentItemKey,
-      kind: "attachment",
-      lastModified: tree.lastModified,
-      libraryID: target.libraryID,
-      relativePath: `results/${target.libraryID}/${target.attachmentKey}`,
-      sourceID: `${target.libraryID}/${target.attachmentKey}`,
-      statSize: normalizeSize(stat.size),
+      entry: {
+        approvedFormulaCount: recycleState.approvedFormulaCount,
+        attachmentKey: target.attachmentKey,
+        bytes: tree.bytes,
+        documentItemKey: info.documentItemKey,
+        kind: "attachment",
+        lastModified: tree.lastModified,
+        libraryID: target.libraryID,
+        relativePath: `results/${target.libraryID}/${target.attachmentKey}`,
+        sourceID: `${target.libraryID}/${target.attachmentKey}`,
+        statSize: normalizeSize(stat.size),
+      },
+      resultCount: recycleState.manifest.results.length,
+      stateToken: recycleState.stateToken,
     };
   }
 
@@ -1244,40 +1404,70 @@ export class FigureResultMaintenanceService {
     });
   }
 
-  private async countApprovedFormulas(
+  private async readAttachmentRecycleState(
     libraryID: number,
     attachmentKey: string,
-    manifest: FigureResultManifest,
-  ): Promise<number> {
+    documentItemKey: string,
+    treeFingerprint: string,
+  ): Promise<{
+    approvedFormulaCount: number;
+    manifest: FigureResultManifest;
+    stateToken: string;
+  }> {
     const directory = getFigureResultAttachmentDirectory(
       libraryID,
       attachmentKey,
       this.zoteroDataDirectory,
     );
+    const manifestPath = PathUtils.join(directory, "manifest.json");
+    await this.assertSafePath(manifestPath);
+    if (!(await IOUtils.exists(manifestPath))) {
+      throw new Error("Attachment result manifest no longer exists");
+    }
+    const manifestSource = await IOUtils.readUTF8(manifestPath);
+    const manifest = decodeFigureResultManifest(manifestSource, {
+      attachmentKey,
+      libraryID,
+    });
     const caseDirectory = PathUtils.join(directory, "formula-cases");
-    if (!(await IOUtils.exists(caseDirectory))) return 0;
     const knownResultIDs = new Set(
       manifest.results
         .filter(({ kind }) => kind === "formula")
         .map(({ id }) => id),
     );
-    let count = 0;
-    for (const path of await IOUtils.getChildren(caseDirectory)) {
-      const match = /^([a-z0-9][a-z0-9-]{0,127})\.json$/.exec(
-        PathUtils.filename(path),
+    let approvedFormulaCount = 0;
+    const caseSources: Array<readonly [string, string]> = [];
+    if (await IOUtils.exists(caseDirectory)) {
+      const paths = await IOUtils.getChildren(caseDirectory);
+      paths.sort((first, second) =>
+        PathUtils.filename(first).localeCompare(PathUtils.filename(second)),
       );
-      if (!match) continue;
-      try {
-        const formulaCase = decodeFormulaCase(
-          await IOUtils.readUTF8(path),
-          match[1],
-        );
-        if (isFormulaCaseHumanApproved(formulaCase)) count++;
-      } catch (error) {
-        if (knownResultIDs.has(match[1])) throw error;
+      for (const path of paths) {
+        const filename = PathUtils.filename(path);
+        const match = /^([a-z0-9][a-z0-9-]{0,127})\.json$/.exec(filename);
+        if (!match) continue;
+        const source = await IOUtils.readUTF8(path);
+        caseSources.push([filename, source]);
+        try {
+          const formulaCase = decodeFormulaCase(source, match[1]);
+          if (isFormulaCaseHumanApproved(formulaCase)) {
+            approvedFormulaCount++;
+          }
+        } catch (error) {
+          if (knownResultIDs.has(match[1])) throw error;
+        }
       }
     }
-    return count;
+    return {
+      approvedFormulaCount,
+      manifest,
+      stateToken: JSON.stringify({
+        caseSources,
+        documentItemKey,
+        manifestSource,
+        treeFingerprint,
+      }),
+    };
   }
 
   private async scanRecycleBin(signal?: AbortSignal): Promise<RecycleScan> {
@@ -1939,6 +2129,45 @@ function fileFingerprint(
   file: Pick<ScannedFile, "lastModified" | "relativePath" | "size">,
 ): string {
   return `${file.relativePath}:${file.size}:${file.lastModified}`;
+}
+
+class AttachmentStateChangedError extends Error {
+  constructor() {
+    super("Attachment results changed after recycle confirmation");
+    this.name = "AttachmentStateChangedError";
+  }
+}
+
+function assertExpectedAttachmentState(
+  target: AttachmentMaintenanceTarget,
+  prepared: PreparedAttachmentQuarantine,
+): void {
+  if (
+    target.expectedStateToken !== undefined &&
+    target.expectedStateToken !== prepared.stateToken
+  ) {
+    throw new AttachmentStateChangedError();
+  }
+}
+
+function assertAttachmentStateMatches(
+  expected: PreparedAttachmentQuarantine,
+  current: PreparedAttachmentQuarantine,
+): void {
+  if (expected.stateToken !== current.stateToken) {
+    throw new AttachmentStateChangedError();
+  }
+}
+
+function maintenanceFailure(error: unknown, id: string): MaintenanceFailure {
+  const failure = toError(error);
+  return {
+    error: failure.message,
+    id,
+    ...(failure instanceof AttachmentStateChangedError
+      ? { reason: "attachment-state-changed" as const }
+      : {}),
+  };
 }
 
 function assertEvidenceMatches(

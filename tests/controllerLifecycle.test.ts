@@ -16,7 +16,11 @@ test("shares one analyzer across main windows and disposes it at shutdown", () =
   );
   assert.match(
     hooksSource,
-    /new FigureReaderController\(win, \{\s*formulaLatex,\s*layoutAnalyzer,\s*openFormulaReview:[\s\S]*?\s*resultStore,/,
+    /new FigureResultMaintenanceService\(\{\s*onAttachmentChange: \(target\) =>\s*resultStore\.publishAttachmentChange\(target\),/,
+  );
+  assert.match(
+    hooksSource,
+    /new FigureReaderController\(win, \{\s*formulaLatex,\s*layoutAnalyzer,\s*openFormulaReview:[\s\S]*?\s*resultMaintenance: maintenance,\s*resultStore,/,
   );
   assert.match(hooksSource, /layoutAnalyzer\.dispose\(\)/);
   assert.match(

@@ -294,6 +294,24 @@ test("keeps refresh visible and rediscovers the current Zotero library", () => {
   );
   assert.match(rediscovery, /await loadLibrary\(libraryID\)/);
 
+  const maintenanceRefresh = sourceBetween(
+    "function applyGalleryAttachmentUpdate(",
+    "\nfunction applyFormulaLatexUpdate(",
+  );
+  assert.match(
+    maintenanceRefresh,
+    /beforeCommit:[\s\S]*captureGalleryScrollAnchor\(\)/,
+  );
+  assert.match(
+    maintenanceRefresh,
+    /libraryLoader[\s\S]*\.load\(update\.libraryID, \{[\s\S]*background: true/,
+  );
+  assert.match(
+    maintenanceRefresh,
+    /committed[\s\S]*restoreGalleryScrollAnchor\(scrollAnchor\)/,
+  );
+  assert.doesNotMatch(maintenanceRefresh, /loadLibrary\(update\.libraryID\)/);
+
   const reveal = sourceBetween(
     "function revealNewDocumentsAfterRefresh(",
     "\nasync function refreshFormulaProviderProfiles(",
@@ -301,6 +319,23 @@ test("keeps refresh visible and rediscovers the current Zotero library", () => {
   assert.match(reveal, /context\.requestID !== galleryRefreshRequestID/);
   assert.match(reveal, /knownDocumentItemIDs\.has\(documentItemID\)/);
   assert.match(reveal, /elements\.documentFilter\.value = ""/);
+});
+
+test("restores Gallery refresh scroll anchors by entry identity with fallback", () => {
+  const capture = sourceBetween(
+    "function captureGalleryScrollAnchor()",
+    "\nfunction restoreGalleryScrollAnchor(",
+  );
+  const restore = sourceBetween(
+    "function restoreGalleryScrollAnchor(",
+    "\nfunction createObservers(",
+  );
+
+  assert.match(capture, /entryID: card\.dataset\.id/);
+  assert.match(capture, /scrollTop: window\.scrollY/);
+  assert.match(restore, /candidate\.dataset\.id === anchor\.entryID/);
+  assert.match(restore, /appendNextPage\(renderVersion\)/);
+  assert.match(restore, /window\.scrollTo\(anchor\.left, anchor\.scrollTop\)/);
 });
 
 test("selects and recognizes unconverted formulae independently of pagination", () => {
