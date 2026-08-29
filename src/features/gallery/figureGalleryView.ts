@@ -30,6 +30,12 @@ import {
   setFigureGalleryComparisonRowLabel,
 } from "../../domain/figureGallery";
 import type { FigureResultKind } from "../../domain/figureResults";
+import {
+  FIGURE_RESULT_RECYCLE_RESULT_LIMIT,
+  type ResultRecycleCommitReport,
+  type ResultRecyclePlan,
+  type ResultRecycleTarget,
+} from "../../domain/figureResultMaintenance";
 import { renderLatex } from "../../utils/renderLatex";
 import {
   buildGalleryFacetState,
@@ -52,6 +58,7 @@ import type {
   FormulaLatexBatchProgress,
   FormulaLatexBatchSummary,
 } from "../../services/formula/formulaLatexCoordinator";
+import { isCancellationError } from "../../utils/cancellation";
 
 const PAGE_SIZE = 60;
 const L10N_PREFIX = `${config.addonRef}-`;
@@ -70,6 +77,10 @@ const COMPARISON_THUMBNAIL_MIN_SIZE = 44;
 const COMPARISON_THUMBNAIL_MAX_SIZE = 72;
 
 interface FigureGalleryApi {
+  commitResultRecycle(
+    plan: ResultRecyclePlan,
+    signal?: AbortSignal,
+  ): Promise<ResultRecycleCommitReport>;
   copyImage(entryID: string): Promise<void>;
   copyLatex(entryID: string): Promise<{
     humanApproved: boolean;
@@ -96,6 +107,10 @@ interface FigureGalleryApi {
   getViewMode(): FigureGalleryViewMode;
   loadLibrary(libraryID: number): Promise<FigureGallerySnapshot>;
   openSource(entryID: string): Promise<void>;
+  prepareResultRecycle(
+    targets: readonly ResultRecycleTarget[],
+    signal?: AbortSignal,
+  ): Promise<ResultRecyclePlan>;
   readImage(entryID: string): Promise<FigureGalleryImage>;
   recognizeFormulae(
     entryIDs: readonly string[],
@@ -145,6 +160,7 @@ interface GalleryElements {
   formulaSelectionBar: HTMLElement;
   formulaSelectionCount: HTMLSpanElement;
   galleryExportSelected: HTMLButtonElement;
+  galleryRecycleSelected: HTMLButtonElement;
   galleryGrid: HTMLElement;
   galleryWorkspace: HTMLElement;
   scaleControl: HTMLElement;
@@ -338,6 +354,8 @@ let formulaRecognitionController: AbortController | undefined;
 let formulaRecognitionProgress: FormulaLatexBatchProgress | undefined;
 let formulaRecognitionStatus: FormulaRecognitionStatusMessage | undefined;
 let formulaRecognitionBusy = false;
+let resultRecycleBusy = false;
+let resultRecycleController: AbortController | undefined;
 let libraryControlsDisabled = false;
 let providerProfileRequestID = 0;
 const selectedEntryIDs = new Set<string>();
@@ -445,6 +463,7 @@ function collectElements(): GalleryElements {
     formulaSelectionBar: requireElement("formula-selection-bar"),
     formulaSelectionCount: requireElement("formula-selection-count"),
     galleryExportSelected: requireElement("gallery-export-selected"),
+    galleryRecycleSelected: requireElement("gallery-recycle-selected"),
     galleryGrid: requireElement("gallery-grid"),
     galleryWorkspace: requireElement("gallery-workspace"),
     scaleControl: requireElement("gallery-scale-control"),
@@ -505,8 +524,11 @@ function bindControls(): void {
   elements.galleryExportSelected.addEventListener("click", () => {
     void exportSelectedEntries();
   });
+  elements.galleryRecycleSelected.addEventListener("click", () => {
+    void recycleSelectedEntries();
+  });
   elements.formulaRecognitionCancel.addEventListener("click", () => {
-    cancelFormulaRecognition();
+    cancelActiveGalleryOperation();
   });
   elements.formulaProviderProfile.addEventListener("change", () => {
     formulaRecognitionStatus = undefined;
@@ -735,6 +757,10 @@ function getSelectedUnrecognizedFormulae(): FigureGalleryEntry[] {
     .filter(isUnrecognizedFormula);
 }
 
+function isGallerySelectionBusy(): boolean {
+  return formulaRecognitionBusy || resultRecycleBusy;
+}
+
 function pruneFormulaSelection(): void {
   for (const entryID of selectedEntryIDs) {
     if (!entriesByID.has(entryID)) selectedEntryIDs.delete(entryID);
@@ -742,7 +768,7 @@ function pruneFormulaSelection(): void {
 }
 
 function toggleFilteredFormulaSelection(): void {
-  if (formulaRecognitionBusy || libraryControlsDisabled) {
+  if (isGallerySelectionBusy() || libraryControlsDisabled) {
     updateFormulaSelectionToolbar();
     return;
   }
@@ -757,7 +783,7 @@ function toggleFilteredFormulaSelection(): void {
 }
 
 function toggleFormulaSelection(entryID: string, selected: boolean): void {
-  if (formulaRecognitionBusy || libraryControlsDisabled) return;
+  if (isGallerySelectionBusy() || libraryControlsDisabled) return;
   const entry = entriesByID.get(entryID);
   if (!entry) {
     selectedEntryIDs.delete(entryID);
@@ -779,7 +805,7 @@ function syncRenderedFormulaSelection(): void {
     const entryID = checkbox.dataset.entryId;
     const selected = Boolean(entryID && selectedEntryIDs.has(entryID));
     checkbox.checked = selected;
-    checkbox.disabled = libraryControlsDisabled || formulaRecognitionBusy;
+    checkbox.disabled = libraryControlsDisabled || isGallerySelectionBusy();
     checkbox
       .closest<HTMLElement>(".gallery-card")
       ?.classList.toggle("is-selected", selected);
@@ -809,7 +835,9 @@ function updateFormulaSelectionToolbar(): void {
   elements.formulaSelectAll.indeterminate =
     hasVisibleSelection && !allVisibleSelected;
   elements.formulaSelectAll.disabled =
-    libraryControlsDisabled || formulaRecognitionBusy || eligible.length === 0;
+    libraryControlsDisabled ||
+    isGallerySelectionBusy() ||
+    eligible.length === 0;
   setLocalizedText(
     elements.formulaSelectionCount,
     "gallery-formula-selection-count",
@@ -825,20 +853,26 @@ function updateFormulaSelectionToolbar(): void {
     ({ id }) => id === profileID,
   );
   elements.formulaProviderProfile.disabled =
-    libraryControlsDisabled || formulaRecognitionBusy || !profileAvailable;
+    libraryControlsDisabled || isGallerySelectionBusy() || !profileAvailable;
   elements.formulaRecognizeSelected.disabled =
     libraryControlsDisabled ||
-    formulaRecognitionBusy ||
+    isGallerySelectionBusy() ||
     selectedRecognitionTargets.length === 0 ||
     !profileAvailable;
   elements.galleryExportSelected.disabled =
     libraryControlsDisabled ||
-    formulaRecognitionBusy ||
+    isGallerySelectionBusy() ||
     selectedEntryIDs.size === 0;
-  elements.formulaRecognitionCancel.hidden = !formulaRecognitionBusy;
+  elements.galleryRecycleSelected.disabled =
+    libraryControlsDisabled ||
+    isGallerySelectionBusy() ||
+    selectedEntryIDs.size === 0 ||
+    selectedEntryIDs.size > FIGURE_RESULT_RECYCLE_RESULT_LIMIT;
+  elements.formulaRecognitionCancel.hidden = !isGallerySelectionBusy();
   elements.formulaRecognitionCancel.disabled =
-    !formulaRecognitionBusy ||
-    formulaRecognitionController?.signal.aborted === true;
+    !isGallerySelectionBusy() ||
+    formulaRecognitionController?.signal.aborted === true ||
+    resultRecycleController?.signal.aborted === true;
 
   if (formulaRecognitionProgress) {
     const progress = formulaRecognitionProgress;
@@ -901,7 +935,7 @@ function updateFormulaSelectionToolbar(): void {
 
 async function recognizeSelectedFormulae(): Promise<void> {
   const api = galleryApi;
-  if (!api || formulaRecognitionBusy) return;
+  if (!api || isGallerySelectionBusy()) return;
   pruneFormulaSelection();
   const entryIDs = getSelectedUnrecognizedFormulae().map(({ id }) => id);
   const profileID = elements.formulaProviderProfile.value;
@@ -993,7 +1027,7 @@ async function recognizeSelectedFormulae(): Promise<void> {
 
 async function exportSelectedEntries(): Promise<void> {
   const api = galleryApi;
-  if (!api || formulaRecognitionBusy || selectedEntryIDs.size === 0) return;
+  if (!api || isGallerySelectionBusy() || selectedEntryIDs.size === 0) return;
   const entryIDs = [...selectedEntryIDs].filter((entryID) =>
     entriesByID.has(entryID),
   );
@@ -1024,7 +1058,144 @@ async function exportSelectedEntries(): Promise<void> {
   }
 }
 
-function cancelFormulaRecognition(): void {
+async function recycleSelectedEntries(): Promise<void> {
+  pruneFormulaSelection();
+  const entries = [...selectedEntryIDs].flatMap((entryID) => {
+    const entry = entriesByID.get(entryID);
+    return entry ? [entry] : [];
+  });
+  const hiddenCount = entries.reduce(
+    (count, { id }) => count + Number(!filteredEntryIDs.has(id)),
+    0,
+  );
+  await recycleGalleryEntries(entries, hiddenCount);
+}
+
+async function recycleGalleryEntries(
+  entries: readonly FigureGalleryEntry[],
+  hiddenCount: number,
+): Promise<void> {
+  const api = galleryApi;
+  if (!api || isGallerySelectionBusy() || entries.length === 0) return;
+  if (entries.length > FIGURE_RESULT_RECYCLE_RESULT_LIMIT) {
+    formulaRecognitionStatus = {
+      args: { limit: FIGURE_RESULT_RECYCLE_RESULT_LIMIT },
+      id: "gallery-recycle-limit",
+    };
+    updateFormulaSelectionToolbar();
+    return;
+  }
+
+  const previousStatus = formulaRecognitionStatus;
+  const controller = new AbortController();
+  resultRecycleController = controller;
+  resultRecycleBusy = true;
+  formulaRecognitionStatus = { id: "gallery-recycle-preparing" };
+  clearError();
+  updateFormulaSelectionToolbar();
+  try {
+    const plan = await api.prepareResultRecycle(
+      entries.map(toResultRecycleTarget),
+      controller.signal,
+    );
+    const confirmed = window.confirm(
+      await localize("confirm-recycle-results", {
+        approved: plan.approvedFormulaCount,
+        count: plan.resultCount,
+        hidden: hiddenCount,
+      }),
+    );
+    if (!confirmed) {
+      formulaRecognitionStatus = previousStatus;
+      return;
+    }
+    if (
+      plan.approvedFormulaCount > 0 &&
+      !window.confirm(
+        await localize("confirm-recycle-approved", {
+          approved: plan.approvedFormulaCount,
+        }),
+      )
+    ) {
+      formulaRecognitionStatus = previousStatus;
+      return;
+    }
+
+    formulaRecognitionStatus = { id: "gallery-recycle-committing" };
+    updateFormulaSelectionToolbar();
+    const report = await api.commitResultRecycle(plan, controller.signal);
+    const failedTargets = new Set(
+      report.failed.flatMap((failure) =>
+        failure.resultIDs.map((resultID) =>
+          resultRecycleTargetKey({
+            attachmentKey: failure.attachmentKey,
+            libraryID: failure.libraryID,
+            resultID,
+          }),
+        ),
+      ),
+    );
+    const succeeded = entries.filter(
+      (entry) => !failedTargets.has(resultRecycleTargetKey(entry)),
+    );
+    for (const { id } of succeeded) selectedEntryIDs.delete(id);
+    formulaRecognitionStatus = report.failed.length
+      ? {
+          args: {
+            failed: report.failed.length,
+            moved: succeeded.length,
+            remaining: entries.length - succeeded.length,
+            total: plan.resultCount,
+          },
+          id: "gallery-recycle-partial",
+        }
+      : {
+          args: {
+            count: succeeded.length,
+            warnings: report.warnings.length,
+          },
+          id: "gallery-recycle-complete",
+        };
+  } catch (error) {
+    if (controller.signal.aborted || isCancellationError(error)) {
+      formulaRecognitionStatus = { id: "gallery-recycle-cancelled" };
+    } else {
+      formulaRecognitionStatus = {
+        args: { error: getErrorMessage(error) },
+        id: "gallery-recycle-error",
+      };
+      showError(error);
+    }
+  } finally {
+    if (resultRecycleController === controller) {
+      resultRecycleController = undefined;
+      resultRecycleBusy = false;
+      updateFormulaSelectionToolbar();
+    }
+  }
+}
+
+function toResultRecycleTarget(entry: FigureGalleryEntry): ResultRecycleTarget {
+  return {
+    attachmentKey: entry.attachmentKey,
+    libraryID: entry.libraryID,
+    resultID: entry.resultID,
+  };
+}
+
+function resultRecycleTargetKey(
+  target: Pick<ResultRecycleTarget, "attachmentKey" | "libraryID" | "resultID">,
+): string {
+  return `${target.libraryID}\u0000${target.attachmentKey}\u0000${target.resultID}`;
+}
+
+function cancelActiveGalleryOperation(): void {
+  if (resultRecycleController && !resultRecycleController.signal.aborted) {
+    resultRecycleController.abort();
+    formulaRecognitionStatus = { id: "gallery-recycle-cancelling" };
+    updateFormulaSelectionToolbar();
+    return;
+  }
   const controller = formulaRecognitionController;
   if (!controller || controller.signal.aborted) return;
   controller.abort();
@@ -1356,6 +1527,7 @@ async function openGalleryContextMenu(
     copyLatexLabel,
     copySourceLabel,
     openSourceLabel,
+    recycleResultLabel,
   ] = await Promise.all([
     localize("gallery-comparison-add-to-group"),
     localize("gallery-comparison-no-other-groups"),
@@ -1365,6 +1537,7 @@ async function openGalleryContextMenu(
     localize("gallery-action-copy-latex"),
     localize("gallery-action-copy-source"),
     localize("gallery-action-open-source"),
+    localize("gallery-action-recycle-result"),
   ]);
   if (
     disposed ||
@@ -1412,6 +1585,17 @@ async function openGalleryContextMenu(
         const card = findRenderedCard(entry.id);
         if (card) void openSource(card, entry.id, renderVersion);
       }),
+    );
+    popup.append(ownerDocument.createXULElement("menuseparator"));
+    popup.append(
+      createGalleryMenuItem(
+        ownerDocument,
+        recycleResultLabel,
+        () => {
+          void recycleGalleryEntries([entry], 0);
+        },
+        isGallerySelectionBusy() || libraryControlsDisabled,
+      ),
     );
   }
 
@@ -3515,7 +3699,7 @@ function createFormulaSelectionControl(
   checkbox.type = "checkbox";
   checkbox.dataset.entryId = entry.id;
   checkbox.checked = selectedEntryIDs.has(entry.id);
-  checkbox.disabled = libraryControlsDisabled || formulaRecognitionBusy;
+  checkbox.disabled = libraryControlsDisabled || isGallerySelectionBusy();
   setLocalizedControl(checkbox, "gallery-select-entry", "Select this result");
   const indicator = document.createElement("span");
   indicator.setAttribute("aria-hidden", "true");
@@ -3762,6 +3946,8 @@ function dispose(): void {
   galleryRefreshContext = undefined;
   formulaRecognitionController?.abort();
   formulaRecognitionController = undefined;
+  resultRecycleController?.abort();
+  resultRecycleController = undefined;
   closeGalleryContextMenu();
   activeDrag = undefined;
   galleryDragPointer = undefined;

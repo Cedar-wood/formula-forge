@@ -29,6 +29,10 @@ test("confirms result and approved-formula counts before recycling one PDF", asy
         args: { approved: 1, count: 2 },
         id: "formulaforge-confirm-clear-results-recycle",
       },
+      {
+        args: { approved: 1 },
+        id: "formulaforge-confirm-recycle-approved",
+      },
     ]);
     assert.equal(harness.quarantineCalls.length, 0);
   } finally {
@@ -139,6 +143,8 @@ function createHarness(): {
   } as unknown as FigureResultStore;
   const quarantineCalls: unknown[][] = [];
   const resultMaintenance = {
+    commitResultRecycle: async () => assert.fail("not used"),
+    prepareResultRecycle: async () => assert.fail("not used"),
     previewAttachmentQuarantine: async () => ({
       approvedFormulaCount: 1,
       bytes: 100,
@@ -160,7 +166,10 @@ function createHarness(): {
     },
   } as unknown as Pick<
     FigureResultMaintenanceService,
-    "previewAttachmentQuarantine" | "quarantineAttachments"
+    | "commitResultRecycle"
+    | "prepareResultRecycle"
+    | "previewAttachmentQuarantine"
+    | "quarantineAttachments"
   >;
   const controller = new FigureReaderController(
     {

@@ -78,3 +78,21 @@ test("defers browser-global-dependent services until after sandbox bootstrap", (
   assert.doesNotMatch(moduleInitialization, /new FormulaLatexCoordinator/);
   assert.match(hooksSource, /function ensureServices\(\): HookServices/);
 });
+
+test("recovers migrations and recycle operations before exposing UI APIs", () => {
+  const migrationRecovery = hooksSource.indexOf(
+    "await resultStore.recoverPendingMigrations()",
+  );
+  const recycleRecovery = hooksSource.indexOf(
+    "await maintenance.recoverRecycleOperations()",
+  );
+  const galleryApi = hooksSource.indexOf("addon.api.gallery = {");
+  const expiredPurge = hooksSource.indexOf(
+    "void maintenance\n    .purgeExpired()",
+  );
+
+  assert.ok(migrationRecovery >= 0);
+  assert.ok(recycleRecovery > migrationRecovery);
+  assert.ok(galleryApi > recycleRecovery);
+  assert.ok(expiredPurge > galleryApi);
+});

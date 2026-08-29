@@ -348,6 +348,7 @@ test("selects and recognizes unconverted formulae independently of pagination", 
     "formula-recognition-cancel",
     "formula-recognition-status",
     "gallery-export-selected",
+    "gallery-recycle-selected",
   ]) {
     assert.match(markup, new RegExp(`id="${id}"`));
   }
@@ -372,7 +373,7 @@ test("selects and recognizes unconverted formulae independently of pagination", 
 
   const recognition = sourceBetween(
     "async function recognizeSelectedFormulae()",
-    "function cancelFormulaRecognition()",
+    "async function exportSelectedEntries()",
   );
   assert.match(
     recognition,
@@ -398,7 +399,7 @@ test("selects and recognizes unconverted formulae independently of pagination", 
     /if \(update\.latex\) selectedEntryIDs\.delete\(update\.entryID\)/,
   );
   const cancellation = sourceBetween(
-    "function cancelFormulaRecognition()",
+    "function cancelActiveGalleryOperation()",
     "function handleGalleryWindowDragOver(",
   );
   assert.match(cancellation, /controller\.abort\(\)/);
@@ -430,6 +431,51 @@ test("selects and recognizes unconverted formulae independently of pagination", 
     css,
     /@media \(max-width: 720px\)[\s\S]*\.gallery-formula-selection\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/,
   );
+});
+
+test("recycles one or many Gallery results with bounded, cancellable confirmations", () => {
+  assert.match(markup, /id="gallery-recycle-selected"/);
+  assert.match(css, /\.gallery-result-recycle/);
+  assert.match(hooks, /prepareResultRecycle:[\s\S]*signal/);
+  assert.match(hooks, /commitResultRecycle:[\s\S]*signal/);
+
+  const selected = sourceBetween(
+    "async function recycleSelectedEntries()",
+    "async function recycleGalleryEntries(",
+  );
+  assert.match(selected, /!filteredEntryIDs\.has\(id\)/);
+  assert.match(selected, /recycleGalleryEntries\(entries, hiddenCount\)/);
+
+  const recycle = sourceBetween(
+    "async function recycleGalleryEntries(",
+    "function toResultRecycleTarget(",
+  );
+  assert.match(recycle, /FIGURE_RESULT_RECYCLE_RESULT_LIMIT/);
+  assert.match(recycle, /prepareResultRecycle\([\s\S]*controller\.signal/);
+  assert.match(recycle, /confirm-recycle-results/);
+  assert.match(recycle, /hidden: hiddenCount/);
+  assert.match(recycle, /confirm-recycle-approved/);
+  assert.match(recycle, /commitResultRecycle\(plan, controller\.signal\)/);
+  assert.match(recycle, /failure\.libraryID/);
+  assert.match(recycle, /failure\.attachmentKey/);
+  assert.match(recycle, /failure\.resultIDs/);
+  assert.match(recycle, /for \(const \{ id \} of succeeded\)/);
+  assert.match(recycle, /gallery-recycle-partial/);
+  assert.doesNotMatch(recycle, /selectedEntryIDs\.clear\(\)/);
+
+  const contextMenu = sourceBetween(
+    "async function openGalleryContextMenu(",
+    "async function runGalleryEntryAction(",
+  );
+  assert.match(contextMenu, /gallery-action-recycle-result/);
+  assert.match(contextMenu, /recycleGalleryEntries\(\[entry\], 0\)/);
+
+  const cancellation = sourceBetween(
+    "function cancelActiveGalleryOperation()",
+    "function handleGalleryWindowDragOver(",
+  );
+  assert.match(cancellation, /resultRecycleController\.abort\(\)/);
+  assert.doesNotMatch(cancellation, /selectedEntryIDs\.clear\(\)/);
 });
 
 test("lays out the document tree with readable secondary metrics", () => {

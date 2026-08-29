@@ -34,6 +34,10 @@ import type {
   FigureGalleryFormulaUpdate,
 } from "./domain/figureGallery";
 import type {
+  ResultRecyclePlan,
+  ResultRecycleTarget,
+} from "./domain/figureResultMaintenance";
+import type {
   FormulaLatexBatchDisclosure,
   FormulaLatexBatchProgress,
   FormulaLatexBatchSummary,
@@ -62,8 +66,11 @@ async function onStartup(): Promise<void> {
     reviewIndex,
   } = ensureServices();
   await resultStore.recoverPendingMigrations();
+  await maintenance.recoverRecycleOperations();
   await reconcileAutomaticRecognitionCredential(providerConfiguration);
   addon.api.gallery = {
+    commitResultRecycle: (plan: ResultRecyclePlan, signal?: AbortSignal) =>
+      maintenance.commitResultRecycle(plan, signal),
     copyImage: (entryID: string) => galleryExport.copyImage(entryID),
     copyLatex: (entryID: string) => galleryExport.copyLatex(entryID),
     copySource: (entryID: string) => galleryExport.copySource(entryID),
@@ -77,6 +84,10 @@ async function onStartup(): Promise<void> {
     getViewMode: () => getFigureGalleryViewMode(),
     loadLibrary: (libraryID: number) => galleryIndex.loadLibrary(libraryID),
     openSource: (entryID: string) => galleryIndex.openSource(entryID),
+    prepareResultRecycle: (
+      targets: readonly ResultRecycleTarget[],
+      signal?: AbortSignal,
+    ) => maintenance.prepareResultRecycle(targets, signal),
     readImage: (entryID: string) => galleryIndex.readImage(entryID),
     recognizeFormulae: (
       entryIDs: readonly string[],

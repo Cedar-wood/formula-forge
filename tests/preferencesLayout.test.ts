@@ -126,6 +126,12 @@ test("groups preferences under interface, model, formula recognition, storage, a
   assert.match(storageScript, /renderDiagnostics\(inventory\.diagnostics\)/);
   assert.match(storageScript, /preferences-storage-confirm-approved-target/);
   assert.match(storageScript, /approvedFormulaCount > 0/);
+  assert.match(storageScript, /restoreRecycleOperation/);
+  assert.match(storageScript, /purgeRecycleOperation/);
+  assert.match(storageScript, /operation\.kind/);
+  assert.match(storageScript, /operation\.resultCount/);
+  assert.match(storageScript, /operation\.approvedFormulaCount/);
+  assert.match(storageScript, /operation\.attachmentCount/);
   assert.match(storageScript, /\.storage-dynamic-action/);
   assert.match(storageScript, /\.storage-candidate-checkbox/);
   assert.match(

@@ -96,6 +96,7 @@ select {
 .gallery-selection-export-actions {
   display: flex;
   align-items: center;
+  gap: 7px;
 }
 
 .gallery-selection-recognition-actions {
@@ -153,6 +154,7 @@ select {
 .gallery-formula-provider-profile,
 .gallery-formula-recognize,
 .gallery-formula-export,
+.gallery-result-recycle,
 .gallery-formula-cancel {
   height: 30px;
   min-width: 0;
@@ -170,6 +172,7 @@ select {
 
 .gallery-formula-recognize,
 .gallery-formula-export,
+.gallery-result-recycle,
 .gallery-formula-cancel {
   cursor: pointer;
   font-weight: 600;
@@ -186,7 +189,8 @@ select {
   color: var(--gallery-accent);
 }
 
-.gallery-formula-export:not(:disabled) {
+.gallery-formula-export:not(:disabled),
+.gallery-result-recycle:not(:disabled) {
   border-color: color-mix(in srgb, var(--gallery-accent) 45%, currentColor);
   cursor: pointer;
 }
@@ -194,6 +198,7 @@ select {
 .gallery-formula-provider-profile:hover:not(:disabled),
 .gallery-formula-recognize:hover:not(:disabled),
 .gallery-formula-export:hover:not(:disabled),
+.gallery-result-recycle:hover:not(:disabled),
 .gallery-formula-cancel:hover:not(:disabled) {
   border-color: var(--gallery-control-border-hover);
   background: var(--gallery-control-surface-hover);
@@ -202,6 +207,7 @@ select {
 .gallery-formula-provider-profile:disabled,
 .gallery-formula-recognize:disabled,
 .gallery-formula-export:disabled,
+.gallery-result-recycle:disabled,
 .gallery-formula-cancel:disabled {
   cursor: default;
   opacity: 0.48;
@@ -440,6 +446,7 @@ select {
 .gallery-formula-provider-profile:focus-visible,
 .gallery-formula-recognize:focus-visible,
 .gallery-formula-export:focus-visible,
+.gallery-result-recycle:focus-visible,
 .gallery-formula-cancel:focus-visible {
   border-color: var(--gallery-accent);
   outline: 2px solid color-mix(in srgb, var(--gallery-accent) 42%, transparent);

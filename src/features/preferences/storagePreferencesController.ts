@@ -21,9 +21,10 @@ export interface StoragePreferencesOptions {
     | "emptyRecycleBin"
     | "inspect"
     | "previewQuarantineAttachments"
+    | "purgeRecycleOperation"
     | "quarantine"
     | "quarantineAttachments"
-    | "restore"
+    | "restoreRecycleOperation"
     | "revealStorage"
   >;
 }
@@ -274,9 +275,10 @@ export class StoragePreferencesController {
         "click",
         () =>
           void this.runAction(async () => {
-            const report = await this.options.storageMaintenance.restore(
-              operation.operationID,
-            );
+            const report =
+              await this.options.storageMaintenance.restoreRecycleOperation(
+                operation.operationID,
+              );
             this.setStatus(
               report.complete ? "success" : "error",
               getString("preferences-storage-restore-result", {
@@ -303,9 +305,17 @@ export class StoragePreferencesController {
           operation.operationID,
           getString("preferences-storage-recycle-operation", {
             args: {
+              approved: operation.approvedFormulaCount,
+              attachments: operation.attachmentCount,
               bytes: formatFileSize(operation.bytes),
               expires: new Date(operation.expiresAt).toLocaleString(),
               items: operation.recoverableEntryCount,
+              kind: getString(
+                operation.kind === "result-batch"
+                  ? "preferences-storage-recycle-kind-results"
+                  : "preferences-storage-recycle-kind-maintenance",
+              ),
+              results: operation.resultCount,
             },
           }),
           "storage-recycle-row",
@@ -457,7 +467,11 @@ export class StoragePreferencesController {
       return;
     }
     await this.runCleanup(() =>
-      this.options.storageMaintenance.emptyRecycleBin(operationIDs),
+      operationIDs.length === 1
+        ? this.options.storageMaintenance.purgeRecycleOperation(
+            operationIDs[0]!,
+          )
+        : this.options.storageMaintenance.emptyRecycleBin(operationIDs),
     );
   }
 

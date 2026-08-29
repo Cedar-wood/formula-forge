@@ -6,7 +6,6 @@ import {
   type FormulaCaseStatus,
 } from "../../domain/formulaCases";
 import {
-  removeGeneratedAnnotationForCandidate,
   updateGeneratedAnnotationCommentForCandidate,
   updateGeneratedAnnotationPositionForCandidate,
 } from "../../platform/zotero/annotations";
@@ -31,7 +30,6 @@ import {
 import { FormulaLatexServiceError } from "../../services/formula/formulaLatexService";
 import { LayoutAnalyzer } from "../../services/layout/layoutAnalyzer";
 import {
-  FigureResultFormulaCaseRevisionConflictError,
   FigureResultStore,
   type FigureResultCommitEvent,
   type StoredFigureResult,
@@ -69,7 +67,10 @@ export class FigureReaderController {
   private readonly ownsLayoutAnalyzer: boolean;
   private resultMaintenance?: Pick<
     FigureResultMaintenanceService,
-    "previewAttachmentQuarantine" | "quarantineAttachments"
+    | "commitResultRecycle"
+    | "prepareResultRecycle"
+    | "previewAttachmentQuarantine"
+    | "quarantineAttachments"
   >;
   private readonly readerDocuments = new Map<
     PdfReader,
@@ -95,7 +96,10 @@ export class FigureReaderController {
       readerHost?: ReaderHostAdapter;
       resultMaintenance?: Pick<
         FigureResultMaintenanceService,
-        "previewAttachmentQuarantine" | "quarantineAttachments"
+        | "commitResultRecycle"
+        | "prepareResultRecycle"
+        | "previewAttachmentQuarantine"
+        | "quarantineAttachments"
       >;
       resultStore: FigureResultStore;
     },
@@ -385,7 +389,18 @@ export class FigureReaderController {
         },
       }),
     );
-    return confirmed ? preview.stateToken : undefined;
+    if (!confirmed) return undefined;
+    if (
+      preview.approvedFormulaCount > 0 &&
+      !this.win.confirm(
+        getString("confirm-recycle-approved", {
+          args: { approved: preview.approvedFormulaCount },
+        }),
+      )
+    ) {
+      return undefined;
+    }
+    return preview.stateToken;
   }
 
   private async clearResults(
@@ -418,44 +433,53 @@ export class FigureReaderController {
     reader: PdfReader,
     result: StoredFigureResult,
   ): Promise<void> {
-    if (!this.win.confirm(getString("confirm-remove-one"))) return;
     const attachment = this.requireAttachment(reader);
-    let expectedFormulaCaseRevision: number | null | undefined;
-    if (result.kind === "formula") {
-      const formulaCase = await this.resultStore.readFormulaCase(
-        attachment,
-        result.id,
-      );
-      expectedFormulaCaseRevision = formulaCase?.revision ?? null;
-      if (
-        formulaCase !== undefined &&
-        isFormulaCaseHumanApproved(formulaCase) &&
-        !this.win.confirm(getString("confirm-remove-approved-formula"))
-      ) {
-        return;
-      }
-    }
-    try {
-      await this.resultStore.remove(
-        attachment,
-        result.id,
-        expectedFormulaCaseRevision === undefined
-          ? undefined
-          : { expectedFormulaCaseRevision },
-      );
-    } catch (error) {
-      if (!(error instanceof FigureResultFormulaCaseRevisionConflictError)) {
-        throw error;
-      }
-      this.sidebarPanels.get(reader)?.reloadResults();
-      this.win.alert(getString("error-remove-stale-formula"));
+    const maintenance = this.getResultMaintenance();
+    const plan = await maintenance.prepareResultRecycle([
+      {
+        attachmentKey: attachment.key,
+        libraryID: attachment.libraryID,
+        resultID: result.id,
+      },
+    ]);
+    if (
+      !this.win.confirm(
+        getString("confirm-recycle-results", {
+          args: {
+            approved: plan.approvedFormulaCount,
+            count: plan.resultCount,
+            hidden: 0,
+          },
+        }),
+      )
+    ) {
       return;
     }
-    try {
-      await removeGeneratedAnnotationForCandidate(attachment, result);
-    } finally {
-      this.reloadSidebarResults(reader);
+    if (
+      plan.approvedFormulaCount > 0 &&
+      !this.win.confirm(
+        getString("confirm-recycle-approved", {
+          args: { approved: plan.approvedFormulaCount },
+        }),
+      )
+    ) {
+      return;
     }
+    const report = await maintenance.commitResultRecycle(plan);
+    if (report.failed.length || report.movedResultIDs.length !== 1) {
+      this.sidebarPanels.get(reader)?.reloadResults();
+      this.win.alert(
+        getString(
+          report.failed.some(
+            ({ reason }) => reason === "attachment-state-changed",
+          )
+            ? "error-recycle-results-changed"
+            : "error-recycle-result-failed",
+        ),
+      );
+      return;
+    }
+    this.reloadSidebarResults(reader);
   }
 
   private async editResultComment(
@@ -814,7 +838,10 @@ export class FigureReaderController {
 
   private getResultMaintenance(): Pick<
     FigureResultMaintenanceService,
-    "previewAttachmentQuarantine" | "quarantineAttachments"
+    | "commitResultRecycle"
+    | "prepareResultRecycle"
+    | "previewAttachmentQuarantine"
+    | "quarantineAttachments"
   > {
     return (this.resultMaintenance ??= new FigureResultMaintenanceService({
       onAttachmentChange: (target) =>

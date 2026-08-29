@@ -661,6 +661,7 @@ test("confirms before releasing the sidebar and recycling whole-PDF results", ()
   assert.match(controllerConfirm, /previewAttachmentQuarantine/);
   assert.match(controllerConfirm, /preview\.approvedFormulaCount/);
   assert.match(controllerConfirm, /preview\.resultCount/);
+  assert.match(controllerConfirm, /confirm-recycle-approved/);
   assert.match(controllerClear, /quarantineAttachments\(\[/);
   assert.match(controllerClear, /expectedStateToken/);
   assert.doesNotMatch(controllerClear, /publishAttachmentChange/);
@@ -670,6 +671,24 @@ test("confirms before releasing the sidebar and recycling whole-PDF results", ()
   assert.doesNotMatch(controllerClear, /confirm\(/);
   assert.doesNotMatch(controllerClear, /createProgress/);
   assert.doesNotMatch(controllerClear, /removeGeneratedAnnotations/);
+});
+
+test("moves one Reader result through the shared recycle transaction", () => {
+  const controllerRemove = getSourceSection(
+    controllerSource,
+    "  private async removeResult(",
+    "  private async editResultComment(",
+  );
+
+  assert.match(controllerRemove, /prepareResultRecycle\(\[/);
+  assert.match(controllerRemove, /confirm-recycle-results/);
+  assert.match(controllerRemove, /confirm-recycle-approved/);
+  assert.match(controllerRemove, /commitResultRecycle\(plan\)/);
+  assert.doesNotMatch(controllerRemove, /resultStore\.remove/);
+  assert.doesNotMatch(
+    controllerRemove,
+    /removeGeneratedAnnotationForCandidate/,
+  );
 });
 
 test("loads local previews lazily through revocable blob URLs", () => {
