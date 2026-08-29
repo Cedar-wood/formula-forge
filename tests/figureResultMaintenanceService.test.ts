@@ -12,8 +12,11 @@ import {
 } from "../src/services/results/figureResultMaintenanceService";
 import { acquireFigureResultAttachmentOperationLease } from "../src/services/results/figureResultAttachmentLocks";
 import {
+  createFigureResultImageCacheEntry,
   createFigureResultManifest,
   serializeFigureResultManifest,
+  type FigureResultImageCache,
+  type FigureResultTranslationCache,
 } from "../src/services/results/figureResultManifestCodec";
 
 const NOW = Date.parse("2026-08-27T12:00:00.000Z");
@@ -479,6 +482,548 @@ test("carries human-approved formula counts through orphan maintenance candidate
   }
 });
 
+test("recycles selected results in schema v2 and restores records, images, and formula cases", async () => {
+  const harness = installMaintenanceHarness();
+  const figure = makeResult(makeCandidate());
+  const formula = makeResult(
+    makeCandidate({ comment: "(R1)", rect: [20, 2, 30, 12], tag: "Formula 1" }),
+  );
+  const service = new FigureResultMaintenanceService({
+    createOperationID: () => "result-batch-one",
+    now: () => NOW,
+  });
+  const casePath = `/data/formula-forge/results/4/ATTACHMENT/formula-cases/${formula.id}.json`;
+  try {
+    harness.addAttachment(4, "ATTACHMENT", "DOC");
+    const imageCache: FigureResultImageCache = {
+      [formula.id]: createFigureResultImageCacheEntry(
+        {
+          analysisVersion: 4,
+          modelHash: "a".repeat(64),
+          previewVersion: "mupdf-region-v1",
+        },
+        formula,
+        "attachment-fingerprint",
+      ),
+    };
+    const translations: FigureResultTranslationCache = {
+      [formula.id]: {
+        "zotero-pdf-translate/v1:zh-CN": {
+          source: formula.comment,
+          text: "公式说明",
+          translatedAt: new Date(NOW).toISOString(),
+        },
+      },
+    };
+    seedAttachment(harness, 4, "ATTACHMENT", [figure, formula], {
+      imageCache,
+      translations,
+    });
+    harness.writeBytes(resultPath(4, "ATTACHMENT", figure.id), [1, 2]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", formula.id), [3, 4, 5]);
+    harness.writeText(casePath, JSON.stringify(makeApprovedCase(formula.id)));
+
+    const plan = await service.prepareResultRecycle([
+      { attachmentKey: "ATTACHMENT", libraryID: 4, resultID: formula.id },
+    ]);
+    assert.equal(plan.resultCount, 1);
+    assert.equal(plan.approvedFormulaCount, 1);
+    assert.equal(plan.targets[0].stateToken.length, 64);
+
+    const committed = await service.commitResultRecycle(plan);
+    assert.deepEqual(committed.movedResultIDs, [formula.id]);
+    assert.equal(committed.failed.length, 0);
+    assert.equal(
+      harness.exists(resultPath(4, "ATTACHMENT", formula.id)),
+      false,
+    );
+    assert.equal(harness.exists(casePath), false);
+    const liveAfter = JSON.parse(
+      harness.readText(
+        "/data/formula-forge/results/4/ATTACHMENT/manifest.json",
+      )!,
+    ) as { results: FigureResultRecord[]; schemaVersion: number };
+    assert.equal(liveAfter.schemaVersion, 7);
+    assert.deepEqual(
+      liveAfter.results.map(({ id }) => id),
+      [figure.id],
+    );
+    const operation = JSON.parse(
+      harness.readText(
+        "/data/formula-forge/recycle/result-batch-one/operation.json",
+      )!,
+    ) as {
+      groups: Array<{ state: string }>;
+      operationKind: string;
+      schemaVersion: number;
+    };
+    assert.equal(operation.schemaVersion, 2);
+    assert.equal(operation.operationKind, "result-batch");
+    assert.equal(operation.groups[0].state, "quarantined");
+
+    const inventory = await service.inspect();
+    assert.equal(inventory.recycleBin.operations[0].kind, "result-batch");
+    assert.equal(inventory.recycleBin.operations[0].resultCount, 1);
+    assert.equal(inventory.recycleBin.operations[0].approvedFormulaCount, 1);
+    assert.equal(inventory.recycleBin.operations[0].attachmentCount, 1);
+
+    const restored = await service.restoreRecycleOperation("result-batch-one");
+    assert.equal(restored.complete, true);
+    assert.equal(restored.restored, 1);
+    assert.deepEqual(
+      harness.readBytes(resultPath(4, "ATTACHMENT", formula.id)),
+      [3, 4, 5],
+    );
+    assert.equal(harness.exists(casePath), true);
+    const liveRestored = JSON.parse(
+      harness.readText(
+        "/data/formula-forge/results/4/ATTACHMENT/manifest.json",
+      )!,
+    ) as {
+      imageCache: FigureResultImageCache;
+      results: FigureResultRecord[];
+      schemaVersion: number;
+      translations: FigureResultTranslationCache;
+    };
+    assert.equal(liveRestored.schemaVersion, 7);
+    assert.deepEqual(
+      liveRestored.results.map(({ id }) => id).sort(),
+      [figure.id, formula.id].sort(),
+    );
+    assert.deepEqual(
+      liveRestored.imageCache[formula.id],
+      imageCache[formula.id],
+    );
+    assert.deepEqual(
+      liveRestored.translations[formula.id],
+      translations[formula.id],
+    );
+  } finally {
+    harness.restore();
+  }
+});
+
+test("rejects stale result tokens attachment-atomically and permits cross-attachment partial success", async () => {
+  const harness = installMaintenanceHarness();
+  const first = makeResult(makeCandidate());
+  const second = makeResult(
+    makeCandidate({
+      comment: "Figure 2",
+      rect: [20, 2, 30, 12],
+      tag: "Figure 2",
+    }),
+  );
+  const service = new FigureResultMaintenanceService({
+    createOperationID: () => "result-batch-partial",
+    now: () => NOW,
+  });
+  try {
+    harness.addAttachment(4, "FIRSTATT", "DOC1");
+    harness.addAttachment(4, "SECONDATT", "DOC2");
+    seedAttachment(harness, 4, "FIRSTATT", [first]);
+    seedAttachment(harness, 4, "SECONDATT", [second]);
+    harness.writeBytes(resultPath(4, "FIRSTATT", first.id), [1]);
+    harness.writeBytes(resultPath(4, "SECONDATT", second.id), [2]);
+    const plan = await service.prepareResultRecycle([
+      { attachmentKey: "FIRSTATT", libraryID: 4, resultID: first.id },
+      { attachmentKey: "SECONDATT", libraryID: 4, resultID: second.id },
+    ]);
+    harness.writeBytes(resultPath(4, "SECONDATT", second.id), [9, 9]);
+
+    const report = await service.commitResultRecycle(plan);
+    assert.deepEqual(report.movedResultIDs, [first.id]);
+    assert.equal(report.failed.length, 1);
+    assert.deepEqual(report.failed[0].resultIDs, [second.id]);
+    assert.equal(harness.exists(resultPath(4, "FIRSTATT", first.id)), false);
+    assert.deepEqual(
+      harness.readBytes(resultPath(4, "SECONDATT", second.id)),
+      [9, 9],
+    );
+    const operation = JSON.parse(
+      harness.readText(
+        "/data/formula-forge/recycle/result-batch-partial/operation.json",
+      )!,
+    ) as { groups: Array<{ attachmentKey: string }> };
+    assert.deepEqual(
+      operation.groups.map(({ attachmentKey }) => attachmentKey),
+      ["FIRSTATT"],
+    );
+
+    await assert.rejects(
+      service.prepareResultRecycle(
+        Array.from({ length: 1_001 }, (_, index) => ({
+          attachmentKey: "FIRSTATT",
+          libraryID: 4,
+          resultID: `result-${index}`,
+        })),
+      ),
+      /limited to 1000 results/,
+    );
+  } finally {
+    harness.restore();
+  }
+});
+
+test("restores only conflict-free results and keeps the remaining operation restart-safe", async () => {
+  const harness = installMaintenanceHarness();
+  const first = makeResult(makeCandidate());
+  const second = makeResult(
+    makeCandidate({
+      comment: "Figure 2",
+      rect: [20, 2, 30, 12],
+      tag: "Figure 2",
+    }),
+  );
+  const service = new FigureResultMaintenanceService({
+    createOperationID: () => "result-batch-conflict",
+    now: () => NOW,
+  });
+  const manifestPath = "/data/formula-forge/results/4/ATTACHMENT/manifest.json";
+  try {
+    harness.addAttachment(4, "ATTACHMENT", "DOC");
+    seedAttachment(harness, 4, "ATTACHMENT", [first, second]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", first.id), [1]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", second.id), [2]);
+    const plan = await service.prepareResultRecycle([
+      { attachmentKey: "ATTACHMENT", libraryID: 4, resultID: first.id },
+      { attachmentKey: "ATTACHMENT", libraryID: 4, resultID: second.id },
+    ]);
+    assert.equal((await service.commitResultRecycle(plan)).failed.length, 0);
+
+    const live = JSON.parse(harness.readText(manifestPath)!) as {
+      imageCache: FigureResultImageCache;
+      results: FigureResultRecord[];
+    };
+    live.imageCache[first.id] = {
+      analysisVersion: 99,
+      fingerprint: "newer-cache",
+      modelHash: "b".repeat(64),
+      previewVersion: "newer-preview",
+      sourceFingerprint: "newer-source",
+    };
+    harness.writeText(manifestPath, JSON.stringify(live));
+
+    const partial = await service.restoreRecycleOperation(
+      "result-batch-conflict",
+    );
+    assert.equal(partial.restored, 1);
+    assert.equal(partial.complete, false);
+    assert.equal(partial.conflicts.length, 1);
+    const afterPartial = JSON.parse(harness.readText(manifestPath)!) as {
+      imageCache: FigureResultImageCache;
+      results: FigureResultRecord[];
+    };
+    assert.deepEqual(
+      afterPartial.results.map(({ id }) => id),
+      [second.id],
+    );
+    assert.equal(afterPartial.imageCache[first.id]?.fingerprint, "newer-cache");
+
+    await service.recoverRecycleOperations();
+    const operationPath =
+      "/data/formula-forge/recycle/result-batch-conflict/operation.json";
+    const operation = JSON.parse(harness.readText(operationPath)!) as {
+      groups: Array<{ entries: Array<{ resultID: string }>; state: string }>;
+    };
+    assert.equal(operation.groups[0].state, "quarantined");
+    assert.deepEqual(
+      operation.groups[0].entries.map(({ resultID }) => resultID),
+      [first.id],
+    );
+
+    delete afterPartial.imageCache[first.id];
+    harness.writeText(manifestPath, JSON.stringify(afterPartial));
+    const completed = await service.restoreRecycleOperation(
+      "result-batch-conflict",
+    );
+    assert.equal(completed.restored, 1);
+    assert.equal(completed.complete, true);
+    assert.equal(harness.exists(operationPath), false);
+  } finally {
+    harness.restore();
+  }
+});
+
+test("does not bind a newly created formula case to a recycled result", async () => {
+  const harness = installMaintenanceHarness();
+  const formula = makeResult(
+    makeCandidate({ comment: "(N1)", tag: "Formula 1" }),
+  );
+  const service = new FigureResultMaintenanceService({
+    createOperationID: () => "result-batch-new-case",
+    now: () => NOW,
+  });
+  const casePath = `/data/formula-forge/results/4/ATTACHMENT/formula-cases/${formula.id}.json`;
+  try {
+    harness.addAttachment(4, "ATTACHMENT", "DOC");
+    seedAttachment(harness, 4, "ATTACHMENT", [formula]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", formula.id), [1, 2]);
+    const plan = await service.prepareResultRecycle([
+      { attachmentKey: "ATTACHMENT", libraryID: 4, resultID: formula.id },
+    ]);
+    assert.equal((await service.commitResultRecycle(plan)).failed.length, 0);
+
+    const newerCase = JSON.stringify(makeApprovedCase(formula.id));
+    harness.writeText(casePath, newerCase);
+    const conflicted = await service.restoreRecycleOperation(
+      "result-batch-new-case",
+    );
+    assert.equal(conflicted.restored, 0);
+    assert.equal(conflicted.conflicts.length, 1);
+    assert.equal(harness.readText(casePath), newerCase);
+
+    harness.delete(casePath);
+    const restored = await service.restoreRecycleOperation(
+      "result-batch-new-case",
+    );
+    assert.equal(restored.restored, 1);
+    assert.equal(restored.complete, true);
+  } finally {
+    harness.restore();
+  }
+});
+
+test("recovers prepared-after state and never auto-purges a corrupt v2 payload", async () => {
+  const harness = installMaintenanceHarness();
+  const figure = makeResult(makeCandidate());
+  const service = new FigureResultMaintenanceService({
+    createOperationID: () => "result-batch-recovery",
+    now: () => NOW,
+  });
+  const operationPath =
+    "/data/formula-forge/recycle/result-batch-recovery/operation.json";
+  try {
+    harness.addAttachment(4, "ATTACHMENT", "DOC");
+    seedAttachment(harness, 4, "ATTACHMENT", [figure]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", figure.id), [1, 2, 3]);
+    const plan = await service.prepareResultRecycle([
+      { attachmentKey: "ATTACHMENT", libraryID: 4, resultID: figure.id },
+    ]);
+    assert.equal((await service.commitResultRecycle(plan)).failed.length, 0);
+
+    const operation = JSON.parse(harness.readText(operationPath)!) as {
+      groups: Array<{ state: string }>;
+    };
+    operation.groups[0].state = "prepared";
+    harness.writeText(operationPath, JSON.stringify(operation));
+    await service.recoverRecycleOperations();
+    const recovered = JSON.parse(harness.readText(operationPath)!) as {
+      groups: Array<{ state: string }>;
+    };
+    assert.equal(recovered.groups[0].state, "quarantined");
+
+    const payloadPath = `/data/formula-forge/recycle/result-batch-recovery/payload-v2/groups/4/ATTACHMENT/${figure.id}/image.png`;
+    harness.writeBytes(payloadPath, [9, 9, 9]);
+    await service.recoverRecycleOperations();
+    const purge = await service.purgeExpired(
+      NOW + FIGURE_RESULT_RECYCLE_RETENTION_MS,
+    );
+    assert.equal(purge.purged, 0);
+    assert.equal(purge.failed.length, 1);
+    assert.equal(harness.exists(operationPath), true);
+    const inventory = await service.inspect();
+    assert.equal(inventory.recycleBin.operationCount, 0);
+    assert.ok(
+      inventory.diagnostics.some(
+        ({ kind, relativePath }) =>
+          kind === "invalid-recycle-operation" &&
+          relativePath === "recycle/result-batch-recovery",
+      ),
+    );
+  } finally {
+    harness.restore();
+  }
+});
+
+test("preserves unrelated raw manifest metadata across result recycle and restore", async () => {
+  const harness = installMaintenanceHarness();
+  const first = makeResult(makeCandidate());
+  const second = makeResult(
+    makeCandidate({
+      comment: "Figure 2",
+      rect: [20, 2, 30, 12],
+      tag: "Figure 2",
+    }),
+  );
+  const service = new FigureResultMaintenanceService({
+    createOperationID: () => "result-batch-raw-metadata",
+    now: () => NOW,
+  });
+  const manifestPath = "/data/formula-forge/results/4/ATTACHMENT/manifest.json";
+  const orphanID = "orphan-metadata";
+  const orphanImageCache = { marker: "preserve-image-cache" };
+  const orphanTranslations = {
+    "zh-CN": {
+      source: "orphan source",
+      text: "保留",
+      translatedAt: new Date(NOW).toISOString(),
+    },
+  };
+  try {
+    harness.addAttachment(4, "ATTACHMENT", "DOC");
+    seedAttachment(harness, 4, "ATTACHMENT", [first, second]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", first.id), [1]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", second.id), [2]);
+    const raw = JSON.parse(harness.readText(manifestPath)!) as {
+      imageCache: Record<string, unknown>;
+      translations: Record<string, unknown>;
+    };
+    raw.imageCache[orphanID] = orphanImageCache;
+    raw.translations[orphanID] = orphanTranslations;
+    harness.writeText(manifestPath, JSON.stringify(raw));
+
+    const plan = await service.prepareResultRecycle([
+      { attachmentKey: "ATTACHMENT", libraryID: 4, resultID: first.id },
+    ]);
+    assert.equal((await service.commitResultRecycle(plan)).failed.length, 0);
+    const recycled = JSON.parse(harness.readText(manifestPath)!) as {
+      imageCache: Record<string, unknown>;
+      translations: Record<string, unknown>;
+    };
+    assert.deepEqual(recycled.imageCache[orphanID], orphanImageCache);
+    assert.deepEqual(recycled.translations[orphanID], orphanTranslations);
+
+    assert.equal(
+      (await service.restoreRecycleOperation("result-batch-raw-metadata"))
+        .complete,
+      true,
+    );
+    const restored = JSON.parse(harness.readText(manifestPath)!) as {
+      imageCache: Record<string, unknown>;
+      translations: Record<string, unknown>;
+    };
+    assert.deepEqual(restored.imageCache[orphanID], orphanImageCache);
+    assert.deepEqual(restored.translations[orphanID], orphanTranslations);
+  } finally {
+    harness.restore();
+  }
+});
+
+test("restart recovery after a partial restore keeps conflicted entry payloads", async () => {
+  const harness = installMaintenanceHarness();
+  const first = makeResult(makeCandidate());
+  const second = makeResult(
+    makeCandidate({
+      comment: "Figure 2",
+      rect: [20, 2, 30, 12],
+      tag: "Figure 2",
+    }),
+  );
+  const operationID = "result-batch-restore-interrupt";
+  const service = new FigureResultMaintenanceService({
+    createOperationID: () => operationID,
+    now: () => NOW,
+  });
+  const manifestPath = "/data/formula-forge/results/4/ATTACHMENT/manifest.json";
+  const operationPath = `/data/formula-forge/recycle/${operationID}/operation.json`;
+  const firstPayload = `/data/formula-forge/recycle/${operationID}/payload-v2/groups/4/ATTACHMENT/${first.id}`;
+  const secondPayload = `/data/formula-forge/recycle/${operationID}/payload-v2/groups/4/ATTACHMENT/${second.id}`;
+  try {
+    harness.addAttachment(4, "ATTACHMENT", "DOC");
+    seedAttachment(harness, 4, "ATTACHMENT", [first, second]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", first.id), [1]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", second.id), [2]);
+    const plan = await service.prepareResultRecycle([
+      { attachmentKey: "ATTACHMENT", libraryID: 4, resultID: first.id },
+      { attachmentKey: "ATTACHMENT", libraryID: 4, resultID: second.id },
+    ]);
+    assert.equal((await service.commitResultRecycle(plan)).failed.length, 0);
+
+    const live = JSON.parse(harness.readText(manifestPath)!) as {
+      imageCache: Record<string, unknown>;
+    };
+    live.imageCache[first.id] = { marker: "newer-conflict" };
+    harness.writeText(manifestPath, JSON.stringify(live));
+
+    const originalRemove = IOUtils.remove.bind(IOUtils);
+    let interrupted = false;
+    IOUtils.remove = async (path, options) => {
+      if (!interrupted && path.replace(/\\/g, "/") === secondPayload) {
+        interrupted = true;
+        throw new Error("simulated interruption after live manifest commit");
+      }
+      return originalRemove(path, options);
+    };
+    const interruptedRestore =
+      await service.restoreRecycleOperation(operationID);
+    IOUtils.remove = originalRemove;
+    assert.equal(interrupted, true);
+    assert.equal(interruptedRestore.complete, false);
+    assert.equal(harness.exists(firstPayload), true);
+    assert.equal(harness.exists(secondPayload), true);
+
+    await service.recoverRecycleOperations();
+    const recovered = JSON.parse(harness.readText(operationPath)!) as {
+      groups: Array<{
+        entries: Array<{ resultID: string }>;
+        state: string;
+        transition?: unknown;
+      }>;
+    };
+    assert.equal(recovered.groups[0].state, "quarantined");
+    assert.equal(recovered.groups[0].transition, undefined);
+    assert.deepEqual(
+      recovered.groups[0].entries.map(({ resultID }) => resultID),
+      [first.id],
+    );
+    assert.equal(harness.exists(firstPayload), true);
+    assert.equal(harness.exists(secondPayload), false);
+  } finally {
+    harness.restore();
+  }
+});
+
+test("manual restore rejects mixed transaction state and tampered state tokens", async () => {
+  const harness = installMaintenanceHarness();
+  const figure = makeResult(makeCandidate());
+  const operationID = "result-batch-state-evidence";
+  const service = new FigureResultMaintenanceService({
+    createOperationID: () => operationID,
+    now: () => NOW,
+  });
+  const operationPath = `/data/formula-forge/recycle/${operationID}/operation.json`;
+  const manifestPath = "/data/formula-forge/results/4/ATTACHMENT/manifest.json";
+  try {
+    harness.addAttachment(4, "ATTACHMENT", "DOC");
+    seedAttachment(harness, 4, "ATTACHMENT", [figure]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", figure.id), [1]);
+    const plan = await service.prepareResultRecycle([
+      { attachmentKey: "ATTACHMENT", libraryID: 4, resultID: figure.id },
+    ]);
+    assert.equal((await service.commitResultRecycle(plan)).failed.length, 0);
+
+    const prepared = JSON.parse(harness.readText(operationPath)!) as {
+      groups: Array<{
+        entries: Array<{ stateToken: string }>;
+        state: string;
+      }>;
+    };
+    prepared.groups[0].state = "prepared";
+    harness.writeText(operationPath, JSON.stringify(prepared));
+    const live = JSON.parse(harness.readText(manifestPath)!) as {
+      updatedAt: string;
+    };
+    live.updatedAt = new Date(NOW + 1_000).toISOString();
+    harness.writeText(manifestPath, JSON.stringify(live));
+    await assert.rejects(
+      service.restoreRecycleOperation(operationID),
+      /mixed manifest state/,
+    );
+    assert.equal(harness.exists(operationPath), true);
+
+    prepared.groups[0].state = "quarantined";
+    prepared.groups[0].entries[0].stateToken = "0".repeat(64);
+    harness.writeText(operationPath, JSON.stringify(prepared));
+    await assert.rejects(
+      service.restoreRecycleOperation(operationID),
+      /state token is invalid/,
+    );
+    assert.equal(harness.exists(operationPath), true);
+  } finally {
+    harness.restore();
+  }
+});
+
 interface MemoryEntry {
   data?: string | Uint8Array;
   lastModified: number;
@@ -697,6 +1242,10 @@ function seedAttachment(
   libraryID: number,
   attachmentKey: string,
   results: FigureResultRecord[],
+  options: {
+    imageCache?: FigureResultImageCache;
+    translations?: FigureResultTranslationCache;
+  } = {},
 ): void {
   harness.writeText(
     `/data/formula-forge/results/${libraryID}/${attachmentKey}/manifest.json`,
@@ -708,9 +1257,10 @@ function seedAttachment(
           previewVersion: "mupdf-region-v1",
         },
         attachmentKey,
+        imageCache: options.imageCache,
         libraryID,
         results,
-        translations: {},
+        translations: options.translations ?? {},
         updatedAt: new Date(NOW).toISOString(),
       }),
     ),

@@ -1,4 +1,6 @@
 import {
+  FIGURE_RESULT_RECYCLE_BATCH_SCHEMA_VERSION,
+  FIGURE_RESULT_RECYCLE_RESULT_LIMIT,
   FIGURE_RESULT_RECYCLE_SCHEMA_VERSION,
   type AttachmentMaintenanceTarget,
   type AttachmentRecyclePlan,
@@ -7,7 +9,16 @@ import {
   type FigureResultMaintenanceTarget,
   type MaintenanceFailure,
   type RecycleBinInventory,
+  type RecycleAttachmentGroupV2,
+  type RecycleOperationManifest,
+  type RecycleOperationManifestV1,
+  type RecycleOperationManifestV2,
   type RecycleOperationInventory,
+  type RecycleResultEntryV2,
+  type ResultRecycleCommitFailure,
+  type ResultRecycleCommitReport,
+  type ResultRecyclePlan,
+  type ResultRecycleTarget,
   type RestoreReport,
   type StorageAttachmentInventory,
   type StorageDiagnostic,
@@ -38,6 +49,7 @@ import {
 import {
   decodeFigureResultManifest,
   FigureResultManifestParseError,
+  serializeFigureResultManifest,
   type FigureResultManifest,
 } from "./figureResultManifestCodec";
 
@@ -51,7 +63,16 @@ export type {
   FigureResultMaintenanceTarget,
   MaintenanceFailure,
   RecycleBinInventory,
+  RecycleAttachmentGroupV2,
+  RecycleOperationManifest,
+  RecycleOperationManifestV1,
+  RecycleOperationManifestV2,
   RecycleOperationInventory,
+  RecycleResultEntryV2,
+  ResultRecycleCommitFailure,
+  ResultRecycleCommitReport,
+  ResultRecyclePlan,
+  ResultRecycleTarget,
   RestoreConflict,
   RestoreReport,
   StorageAttachmentInventory,
@@ -144,14 +165,6 @@ interface RecycleOperationEntry {
   statSize: number;
 }
 
-interface RecycleOperationManifest {
-  createdAt: string;
-  entries: RecycleOperationEntry[];
-  expiresAt: string;
-  operationID: string;
-  schemaVersion: number;
-}
-
 interface PlannedQuarantine {
   entry: RecycleOperationEntry;
   revalidate(): Promise<void>;
@@ -171,6 +184,16 @@ interface StoredScan {
 interface RecycleScan {
   diagnostics: StorageDiagnostic[];
   inventory: RecycleBinInventory;
+}
+
+interface PreparedResultGroup {
+  attachmentKey: string;
+  beforeManifestSha256: string;
+  documentItemKey: string;
+  entries: RecycleResultEntryV2[];
+  libraryID: number;
+  manifest: FigureResultManifest;
+  manifestSource: string;
 }
 
 /**
@@ -555,6 +578,324 @@ export class FigureResultMaintenanceService {
     };
   }
 
+  public async prepareResultRecycle(
+    targets: readonly ResultRecycleTarget[],
+    signal?: AbortSignal,
+  ): Promise<ResultRecyclePlan> {
+    throwIfAborted(signal);
+    const normalized = deduplicateResultTargets(targets);
+    if (normalized.length === 0) {
+      throw new Error("At least one result must be selected");
+    }
+    if (normalized.length > FIGURE_RESULT_RECYCLE_RESULT_LIMIT) {
+      throw new RangeError(
+        `A result recycle operation is limited to ${FIGURE_RESULT_RECYCLE_RESULT_LIMIT} results`,
+      );
+    }
+    const grouped = groupResultTargets(normalized);
+    const prepared: PreparedResultGroup[] = [];
+    for (const group of grouped) {
+      throwIfAborted(signal);
+      const releaseLease = await acquireFigureResultAttachmentOperationLease(
+        group[0].libraryID,
+        group[0].attachmentKey,
+        signal,
+        this.zoteroDataDirectory,
+      );
+      try {
+        const release = await acquireFigureResultAttachmentLock(
+          group[0].libraryID,
+          group[0].attachmentKey,
+          signal,
+          this.zoteroDataDirectory,
+        );
+        try {
+          prepared.push(await this.prepareResultGroup(group, signal));
+        } finally {
+          release();
+        }
+      } finally {
+        releaseLease();
+      }
+    }
+    const entries = prepared.flatMap(({ entries }) => entries);
+    return {
+      approvedFormulaCount: entries.filter(({ approvedFormula }) =>
+        Boolean(approvedFormula),
+      ).length,
+      bytes: entries.reduce(
+        (sum, entry) =>
+          sum + entry.image.size + (entry.formulaCaseFile?.size ?? 0),
+        0,
+      ),
+      expiresAt: new Date(
+        this.now() + FIGURE_RESULT_RECYCLE_RETENTION_MS,
+      ).toISOString(),
+      resultCount: entries.length,
+      targets: entries.map((entry) => ({
+        attachmentKey: entry.attachmentKey,
+        libraryID: entry.libraryID,
+        resultID: entry.resultID,
+        stateToken: entry.stateToken,
+      })),
+    };
+  }
+
+  public async commitResultRecycle(
+    plan: ResultRecyclePlan,
+    signal?: AbortSignal,
+  ): Promise<ResultRecycleCommitReport> {
+    throwIfAborted(signal);
+    if (
+      plan.resultCount !== plan.targets.length ||
+      plan.targets.length === 0 ||
+      plan.targets.length > FIGURE_RESULT_RECYCLE_RESULT_LIMIT
+    ) {
+      throw new Error("Result recycle plan is invalid or exceeds the limit");
+    }
+    const operationID = await this.reserveOperationID();
+    const releaseOperation = await acquireFigureResultRecycleOperationLock(
+      operationID,
+      signal,
+      this.zoteroDataDirectory,
+    );
+    const failed: ResultRecycleCommitFailure[] = [];
+    const warnings: MaintenanceFailure[] = [];
+    const movedResultIDs: string[] = [];
+    try {
+      const createdAt = new Date(this.now()).toISOString();
+      const preparedGroups: PreparedResultGroup[] = [];
+      for (const targets of groupResultTargets(plan.targets)) {
+        const identity = targets[0];
+        let releaseLease: (() => void) | undefined;
+        try {
+          throwIfAborted(signal);
+          releaseLease = await acquireFigureResultAttachmentOperationLease(
+            identity.libraryID,
+            identity.attachmentKey,
+            signal,
+            this.zoteroDataDirectory,
+          );
+          const release = await acquireFigureResultAttachmentLock(
+            identity.libraryID,
+            identity.attachmentKey,
+            signal,
+            this.zoteroDataDirectory,
+          );
+          try {
+            const prepared = await this.prepareResultGroup(targets, signal);
+            for (const entry of prepared.entries) {
+              const expected = targets.find(
+                ({ resultID }) => resultID === entry.resultID,
+              );
+              if (!expected || expected.stateToken !== entry.stateToken) {
+                throw new AttachmentStateChangedError();
+              }
+            }
+            preparedGroups.push(prepared);
+          } finally {
+            release();
+          }
+        } catch (error) {
+          failed.push(
+            resultCommitFailure(
+              error,
+              identity,
+              targets.map(({ resultID }) => resultID),
+            ),
+          );
+        } finally {
+          releaseLease?.();
+        }
+      }
+
+      const candidateGroups = await Promise.all(
+        preparedGroups.map(async (prepared) => {
+          const after = createManifestWithoutResults(
+            prepared.manifest,
+            prepared.manifestSource,
+            new Set(prepared.entries.map(({ resultID }) => resultID)),
+            createdAt,
+          );
+          return {
+            attachmentKey: prepared.attachmentKey,
+            documentItemKey: prepared.documentItemKey,
+            entries: prepared.entries,
+            libraryID: prepared.libraryID,
+            state: "prepared" as const,
+            transition: {
+              afterManifestSha256: await sha256Text(
+                serializeFigureResultManifest(after),
+              ),
+              beforeManifestSha256: prepared.beforeManifestSha256,
+              kind: "quarantine" as const,
+            },
+          };
+        }),
+      );
+      let operation: RecycleOperationManifestV2 = {
+        createdAt,
+        expiresAt: new Date(
+          Date.parse(createdAt) + FIGURE_RESULT_RECYCLE_RETENTION_MS,
+        ).toISOString(),
+        groups: [],
+        operationID,
+        operationKind: "result-batch",
+        schemaVersion: FIGURE_RESULT_RECYCLE_BATCH_SCHEMA_VERSION,
+      };
+
+      for (const prepared of preparedGroups) {
+        const identity = {
+          attachmentKey: prepared.attachmentKey,
+          libraryID: prepared.libraryID,
+        };
+        const resultIDs = prepared.entries.map(({ resultID }) => resultID);
+        let releaseLease: (() => void) | undefined;
+        try {
+          throwIfAborted(signal);
+          releaseLease = await acquireFigureResultAttachmentOperationLease(
+            identity.libraryID,
+            identity.attachmentKey,
+            signal,
+            this.zoteroDataDirectory,
+          );
+          const release = await acquireFigureResultAttachmentLock(
+            identity.libraryID,
+            identity.attachmentKey,
+            signal,
+            this.zoteroDataDirectory,
+          );
+          try {
+            const current = await this.prepareResultGroup(
+              prepared.entries.map(({ resultID, stateToken }) => ({
+                ...identity,
+                resultID,
+                stateToken,
+              })),
+              signal,
+            );
+            assertPreparedResultGroupMatches(prepared, current);
+            for (const entry of prepared.entries) {
+              await this.copyResultPayload(operationID, entry);
+            }
+            const journalGroup = candidateGroups.find((group) =>
+              sameAttachment(group, identity),
+            );
+            if (!journalGroup)
+              throw new Error("Recycle group journal is missing");
+            operation = {
+              ...operation,
+              groups: [...operation.groups, journalGroup],
+            };
+            await this.writeRecycleOperation(operation);
+            const after = createManifestWithoutResults(
+              current.manifest,
+              current.manifestSource,
+              new Set(resultIDs),
+              createdAt,
+            );
+            await this.writeLiveManifest(identity, after);
+            operation = {
+              ...operation,
+              groups: operation.groups.map((group) =>
+                sameAttachment(group, identity)
+                  ? { ...group, state: "quarantined" }
+                  : group,
+              ),
+            };
+            await this.writeRecycleOperation(operation);
+            movedResultIDs.push(...resultIDs);
+            for (const entry of prepared.entries) {
+              await this.removeLiveResultArtifacts(entry, warnings);
+            }
+            this.notifyResultGroupChange(identity);
+          } finally {
+            release();
+          }
+        } catch (error) {
+          failed.push(resultCommitFailure(error, identity, resultIDs));
+          const journalGroup = operation.groups.find((group) =>
+            sameAttachment(group, identity),
+          );
+          try {
+            const liveHash = journalGroup
+              ? await this.getGroupLiveManifestHash(journalGroup)
+              : undefined;
+            if (
+              !journalGroup ||
+              liveHash === journalGroup.transition?.beforeManifestSha256
+            ) {
+              await this.removeV2GroupPayload(operationID, {
+                ...(journalGroup ??
+                  candidateGroups.find((group) =>
+                    sameAttachment(group, identity),
+                  )!),
+              });
+              if (journalGroup) {
+                operation = removeV2Group(operation, journalGroup);
+                if (operation.groups.length > 0) {
+                  await this.writeRecycleOperation(operation);
+                }
+              }
+            }
+          } catch (cleanupError) {
+            warnings.push({
+              error: toError(cleanupError).message,
+              id: `${identity.libraryID}/${identity.attachmentKey}`,
+            });
+          }
+        } finally {
+          releaseLease?.();
+        }
+      }
+
+      if (operation.groups.length === 0) {
+        await this.removeRecycleOperation(operation);
+      }
+      if (movedResultIDs.length > 0) this.latestScan = undefined;
+      return {
+        failed,
+        movedResultIDs,
+        ...(movedResultIDs.length > 0 ? { operationID } : {}),
+        warnings,
+      };
+    } finally {
+      releaseOperation();
+    }
+  }
+
+  public async restoreRecycleOperation(
+    operationID: string,
+  ): Promise<RestoreReport> {
+    return this.restore(operationID);
+  }
+
+  public async purgeRecycleOperation(
+    operationID: string,
+  ): Promise<CleanupReport> {
+    return this.emptyRecycleBin([operationID]);
+  }
+
+  public async recoverRecycleOperations(): Promise<void> {
+    for (const operationID of await this.listRecycleOperationIDs()) {
+      let release: (() => void) | undefined;
+      try {
+        release = await acquireFigureResultRecycleOperationLock(
+          operationID,
+          undefined,
+          this.zoteroDataDirectory,
+        );
+        const operation = await this.readRecycleOperation(operationID);
+        if (operation.schemaVersion !== 2) continue;
+        await this.recoverResultRecycleOperation(operation);
+      } catch (error) {
+        Zotero.logError(toError(error));
+      } finally {
+        release?.();
+      }
+    }
+  }
+
   public async restore(operationID: string): Promise<RestoreReport> {
     assertFigureResultRecycleOperationID(operationID);
     const releaseOperation = await acquireFigureResultRecycleOperationLock(
@@ -564,6 +905,20 @@ export class FigureResultMaintenanceService {
     );
     try {
       const operation = await this.readRecycleOperation(operationID);
+      if (operation.schemaVersion === 2) {
+        const recovered = await this.recoverResultRecycleOperation(operation);
+        if (!recovered) {
+          return {
+            bytes: 0,
+            complete: true,
+            conflicts: [],
+            failed: [],
+            operationID,
+            restored: 0,
+          };
+        }
+        return await this.restoreResultRecycleOperation(recovered);
+      }
       const conflicts: RestoreReport["conflicts"] = [];
       const failed: MaintenanceFailure[] = [];
       let restored = 0;
@@ -681,7 +1036,16 @@ export class FigureResultMaintenanceService {
     for (const operationID of operations) {
       try {
         const operation = await this.readRecycleOperation(operationID);
-        if (Date.parse(operation.expiresAt) <= now) expired.push(operationID);
+        if (Date.parse(operation.expiresAt) > now) continue;
+        if (operation.schemaVersion === 1) {
+          expired.push(operationID);
+          continue;
+        }
+        if (!operation.groups.every(({ state }) => state === "quarantined")) {
+          continue;
+        }
+        await this.assertResultRecycleOperationPayload(operation);
+        expired.push(operationID);
       } catch (error) {
         failed.push({ error: toError(error).message, id: operationID });
       }
@@ -1295,6 +1659,263 @@ export class FigureResultMaintenanceService {
     };
   }
 
+  private async prepareResultGroup(
+    targets: readonly ResultRecycleTarget[],
+    signal?: AbortSignal,
+  ): Promise<PreparedResultGroup> {
+    const first = targets[0];
+    if (!first) throw new Error("Result recycle attachment group is empty");
+    assertFigureResultAttachmentIdentity(first.libraryID, first.attachmentKey);
+    if (
+      targets.some(
+        (target) =>
+          target.libraryID !== first.libraryID ||
+          target.attachmentKey !== first.attachmentKey,
+      )
+    ) {
+      throw new Error("Result recycle attachment group has mixed owners");
+    }
+    const info = await this.getAttachment(first.libraryID, first.attachmentKey);
+    if (!info) throw new Error("Attachment does not exist in Zotero");
+    assertAttachmentInfoMatches(first, info);
+    const directory = getFigureResultAttachmentDirectory(
+      first.libraryID,
+      first.attachmentKey,
+      this.zoteroDataDirectory,
+    );
+    const manifestPath = PathUtils.join(directory, "manifest.json");
+    await this.assertSafePath(manifestPath);
+    const manifestSource = await IOUtils.readUTF8(manifestPath);
+    const manifest = decodeFigureResultManifest(manifestSource, {
+      attachmentKey: first.attachmentKey,
+      libraryID: first.libraryID,
+    });
+    const byID = new Map(manifest.results.map((result) => [result.id, result]));
+    const entries: RecycleResultEntryV2[] = [];
+    for (const target of targets) {
+      throwIfAborted(signal);
+      if (!RESULT_ID_PATTERN.test(target.resultID)) {
+        throw new Error(`Figure result ID is invalid: ${target.resultID}`);
+      }
+      const record = byID.get(target.resultID);
+      if (!record) {
+        throw new AttachmentStateChangedError();
+      }
+      const imagePath = PathUtils.join(directory, record.imageFile);
+      await this.assertSafePath(imagePath);
+      const imageBytes = await IOUtils.read(imagePath);
+      const imageSha256 = await sha256Bytes(imageBytes);
+      const imageRelativePath = `results/${first.libraryID}/${first.attachmentKey}/${record.imageFile}`;
+      let formulaCase: RecycleResultEntryV2["formulaCase"];
+      let formulaCaseFile: RecycleResultEntryV2["formulaCaseFile"];
+      let approvedFormula = false;
+      if (record.kind === "formula") {
+        const caseRelativePath = `results/${first.libraryID}/${first.attachmentKey}/formula-cases/${record.id}.json`;
+        const casePath = this.absoluteResultPath(caseRelativePath);
+        if (await IOUtils.exists(casePath)) {
+          await this.assertSafePath(casePath);
+          const caseSource = await IOUtils.readUTF8(casePath);
+          formulaCase = decodeFormulaCase(caseSource, record.id);
+          approvedFormula = isFormulaCaseHumanApproved(formulaCase);
+          formulaCaseFile = {
+            payloadRelativePath: `groups/${first.libraryID}/${first.attachmentKey}/${record.id}/formula-case.json`,
+            relativePath: caseRelativePath,
+            sha256: await sha256Text(caseSource),
+            size: utf8Size(caseSource),
+          };
+        }
+      }
+      const imageCache = manifest.imageCache[record.id];
+      const translations = manifest.translations[record.id];
+      const stateToken = await computeResultRecycleStateToken({
+        attachmentKey: first.attachmentKey,
+        documentItemKey: info.documentItemKey,
+        formulaCase,
+        formulaCaseFile,
+        image: { sha256: imageSha256 },
+        imageCache,
+        libraryID: first.libraryID,
+        record,
+        translations,
+      });
+      entries.push({
+        approvedFormula,
+        attachmentKey: first.attachmentKey,
+        documentItemKey: info.documentItemKey,
+        ...(formulaCase ? { formulaCase } : {}),
+        ...(formulaCaseFile ? { formulaCaseFile } : {}),
+        image: {
+          payloadRelativePath: `groups/${first.libraryID}/${first.attachmentKey}/${record.id}/image.png`,
+          relativePath: imageRelativePath,
+          sha256: imageSha256,
+          size: imageBytes.byteLength,
+        },
+        ...(imageCache ? { imageCache } : {}),
+        libraryID: first.libraryID,
+        record,
+        resultID: record.id,
+        stateToken,
+        ...(translations ? { translations } : {}),
+      });
+    }
+    return {
+      attachmentKey: first.attachmentKey,
+      beforeManifestSha256: await sha256Text(manifestSource),
+      documentItemKey: info.documentItemKey,
+      entries,
+      libraryID: first.libraryID,
+      manifest,
+      manifestSource,
+    };
+  }
+
+  private async copyResultPayload(
+    operationID: string,
+    entry: RecycleResultEntryV2,
+  ): Promise<void> {
+    await this.copyPayloadFile(
+      this.absoluteResultPath(entry.image.relativePath),
+      this.v2PayloadPath(operationID, entry.image.payloadRelativePath),
+      entry.image.sha256,
+      entry.image.size,
+      false,
+    );
+    if (entry.formulaCaseFile) {
+      await this.copyPayloadFile(
+        this.absoluteResultPath(entry.formulaCaseFile.relativePath),
+        this.v2PayloadPath(
+          operationID,
+          entry.formulaCaseFile.payloadRelativePath,
+        ),
+        entry.formulaCaseFile.sha256,
+        entry.formulaCaseFile.size,
+        true,
+      );
+    }
+  }
+
+  private async copyPayloadFile(
+    source: string,
+    destination: string,
+    expectedSha256: string,
+    expectedSize: number,
+    text: boolean,
+  ): Promise<void> {
+    await this.assertSafePath(source);
+    await this.assertSafePathParent(destination);
+    const parent = pathParent(destination);
+    if (!parent) throw new Error("Recycle payload has no parent directory");
+    await IOUtils.makeDirectory(parent, {
+      createAncestors: true,
+      ignoreExisting: true,
+    });
+    const temporaryPath = `${destination}.part-${createRecordID("copy")}`;
+    try {
+      if (text) {
+        const sourceText = await IOUtils.readUTF8(source);
+        await IOUtils.writeUTF8(temporaryPath, sourceText);
+      } else {
+        await IOUtils.write(temporaryPath, await IOUtils.read(source));
+      }
+      await this.assertFileHash(
+        temporaryPath,
+        expectedSha256,
+        expectedSize,
+        text,
+      );
+      await IOUtils.move(temporaryPath, destination, { noOverwrite: true });
+      await this.assertFileHash(
+        destination,
+        expectedSha256,
+        expectedSize,
+        text,
+      );
+    } finally {
+      await IOUtils.remove(temporaryPath, { ignoreAbsent: true });
+    }
+  }
+
+  private async assertFileHash(
+    path: string,
+    expectedSha256: string,
+    expectedSize: number,
+    text: boolean,
+  ): Promise<void> {
+    const stat = await IOUtils.stat(path);
+    const hash = text
+      ? await sha256Text(await IOUtils.readUTF8(path))
+      : await sha256Bytes(await IOUtils.read(path));
+    if (normalizeSize(stat.size) !== expectedSize || hash !== expectedSha256) {
+      throw new Error("Recycle payload hash verification failed");
+    }
+  }
+
+  private async writeLiveManifest(
+    identity: AttachmentMaintenanceTarget,
+    manifest: FigureResultManifest,
+  ): Promise<void> {
+    const path = PathUtils.join(
+      getFigureResultAttachmentDirectory(
+        identity.libraryID,
+        identity.attachmentKey,
+        this.zoteroDataDirectory,
+      ),
+      "manifest.json",
+    );
+    const temporaryPath = `${path}.part-${createRecordID("recycle")}`;
+    try {
+      await IOUtils.writeUTF8(
+        temporaryPath,
+        serializeFigureResultManifest(manifest),
+      );
+      await IOUtils.move(temporaryPath, path, { noOverwrite: false });
+    } finally {
+      await IOUtils.remove(temporaryPath, { ignoreAbsent: true });
+    }
+  }
+
+  private async removeLiveResultArtifacts(
+    entry: RecycleResultEntryV2,
+    warnings: MaintenanceFailure[],
+  ): Promise<void> {
+    for (const file of [entry.image, entry.formulaCaseFile].filter(
+      (candidate): candidate is NonNullable<typeof candidate> =>
+        candidate !== undefined,
+    )) {
+      const path = this.absoluteResultPath(file.relativePath);
+      try {
+        if (!(await IOUtils.exists(path))) continue;
+        await this.assertFileHash(
+          path,
+          file.sha256,
+          file.size,
+          file === entry.formulaCaseFile,
+        );
+        await IOUtils.remove(path, { ignoreAbsent: true });
+      } catch (error) {
+        warnings.push({ error: toError(error).message, id: file.relativePath });
+      }
+    }
+  }
+
+  private notifyResultGroupChange(target: AttachmentMaintenanceTarget): void {
+    if (!this.onAttachmentChange) return;
+    try {
+      this.onAttachmentChange(target);
+    } catch (error) {
+      Zotero.logError(toError(error));
+    }
+  }
+
+  private v2PayloadPath(operationID: string, relativePath: string): string {
+    validateV2PayloadRelativePath(relativePath);
+    return PathUtils.join(
+      this.operationDirectory(operationID),
+      "payload-v2",
+      ...relativePath.split("/"),
+    );
+  }
+
   private async resolveAttachmentTargets(
     targets: readonly FigureResultMaintenanceTarget[],
     signal?: AbortSignal,
@@ -1496,12 +2117,45 @@ export class FigureResultMaintenanceService {
       try {
         assertFigureResultRecycleOperationID(operationID);
         const operation = await this.readRecycleOperation(operationID);
+        const resultEntries =
+          operation.schemaVersion === 2
+            ? operation.groups.flatMap(({ entries }) => entries)
+            : [];
         operations.push({
-          bytes: operation.entries.reduce((sum, entry) => sum + entry.bytes, 0),
+          approvedFormulaCount:
+            operation.schemaVersion === 2
+              ? resultEntries.filter(({ approvedFormula }) => approvedFormula)
+                  .length
+              : operation.entries.reduce(
+                  (sum, entry) => sum + entry.approvedFormulaCount,
+                  0,
+                ),
+          attachmentCount:
+            operation.schemaVersion === 2
+              ? operation.groups.length
+              : new Set(
+                  operation.entries.map(
+                    ({ attachmentKey, libraryID }) =>
+                      `${libraryID}/${attachmentKey}`,
+                  ),
+                ).size,
+          bytes:
+            operation.schemaVersion === 2
+              ? resultEntries.reduce(
+                  (sum, entry) =>
+                    sum + entry.image.size + (entry.formulaCaseFile?.size ?? 0),
+                  0,
+                )
+              : operation.entries.reduce((sum, entry) => sum + entry.bytes, 0),
           createdAt: operation.createdAt,
           expiresAt: operation.expiresAt,
+          kind:
+            operation.schemaVersion === 2
+              ? "result-batch"
+              : "legacy-maintenance",
           operationID,
           recoverableEntryCount: await this.countRecoverableEntries(operation),
+          resultCount: operation.schemaVersion === 2 ? resultEntries.length : 0,
         });
       } catch (error) {
         diagnostics.push(
@@ -1522,6 +2176,455 @@ export class FigureResultMaintenanceService {
       diagnostics,
       inventory: { bytes, operationCount: operations.length, operations },
     };
+  }
+
+  private async restoreResultRecycleOperation(
+    operation: RecycleOperationManifestV2,
+  ): Promise<RestoreReport> {
+    const conflicts: RestoreReport["conflicts"] = [];
+    const failed: MaintenanceFailure[] = [];
+    let bytes = 0;
+    let restored = 0;
+    let currentOperation = operation;
+    for (const originalGroup of operation.groups) {
+      const identity = {
+        attachmentKey: originalGroup.attachmentKey,
+        libraryID: originalGroup.libraryID,
+      };
+      const releaseLease = await acquireFigureResultAttachmentOperationLease(
+        identity.libraryID,
+        identity.attachmentKey,
+        undefined,
+        this.zoteroDataDirectory,
+      );
+      try {
+        const release = await acquireFigureResultAttachmentLock(
+          identity.libraryID,
+          identity.attachmentKey,
+          undefined,
+          this.zoteroDataDirectory,
+        );
+        try {
+          const info = await this.getAttachment(
+            identity.libraryID,
+            identity.attachmentKey,
+          );
+          if (!info || info.documentItemKey !== originalGroup.documentItemKey) {
+            for (const entry of originalGroup.entries) {
+              conflicts.push({
+                reason: "destination-exists",
+                relativePath: entry.image.relativePath,
+              });
+            }
+            continue;
+          }
+          const manifestPath = PathUtils.join(
+            getFigureResultAttachmentDirectory(
+              identity.libraryID,
+              identity.attachmentKey,
+              this.zoteroDataDirectory,
+            ),
+            "manifest.json",
+          );
+          const source = await IOUtils.readUTF8(manifestPath);
+          const manifest = decodeFigureResultManifest(source, identity);
+          const resultsByID = new Map(
+            manifest.results.map((result) => [result.id, result]),
+          );
+          const restoreEntries: RecycleResultEntryV2[] = [];
+          const completedEntries: RecycleResultEntryV2[] = [];
+          for (const entry of originalGroup.entries) {
+            try {
+              const existing = resultsByID.get(entry.resultID);
+              const manifestMetadataConflict =
+                this.resultEntryHasManifestConflict(source, entry);
+              if (existing) {
+                if (
+                  !manifestMetadataConflict &&
+                  (await this.resultEntryAlreadyRestored(manifest, entry))
+                ) {
+                  completedEntries.push(entry);
+                } else {
+                  conflicts.push({
+                    reason: "destination-exists",
+                    relativePath: entry.image.relativePath,
+                  });
+                }
+                continue;
+              }
+              await this.assertV2Payload(entry, operation.operationID);
+              if (manifestMetadataConflict) {
+                conflicts.push({
+                  reason: "destination-exists",
+                  relativePath: entry.image.relativePath,
+                });
+                continue;
+              }
+              if (await this.resultEntryHasArtifactConflict(entry)) {
+                conflicts.push({
+                  reason: "destination-exists",
+                  relativePath: entry.image.relativePath,
+                });
+                continue;
+              }
+              restoreEntries.push(entry);
+            } catch (error) {
+              failed.push({
+                error: toError(error).message,
+                id: entry.resultID,
+              });
+            }
+          }
+          if (restoreEntries.length > 0) {
+            const restoredManifest = addEntriesToManifest(
+              manifest,
+              source,
+              restoreEntries,
+              new Date(this.now()).toISOString(),
+            );
+            const group: RecycleAttachmentGroupV2 = {
+              ...originalGroup,
+              state: "restoring",
+              transition: {
+                afterManifestSha256: await sha256Text(
+                  serializeFigureResultManifest(restoredManifest),
+                ),
+                beforeManifestSha256: await sha256Text(source),
+                kind: "restore",
+              },
+            };
+            currentOperation = replaceV2Group(currentOperation, group);
+            await this.writeRecycleOperation(currentOperation);
+            for (const entry of restoreEntries) {
+              await this.restoreResultArtifacts(operation.operationID, entry);
+            }
+            await this.writeLiveManifest(identity, restoredManifest);
+            restored += restoreEntries.length;
+            bytes += restoreEntries.reduce(
+              (sum, entry) =>
+                sum + entry.image.size + (entry.formulaCaseFile?.size ?? 0),
+              0,
+            );
+            completedEntries.push(...restoreEntries);
+            this.notifyResultGroupChange(identity);
+          }
+          if (completedEntries.length > 0) {
+            for (const entry of completedEntries) {
+              await this.removeV2EntryPayload(operation.operationID, entry);
+            }
+            const remaining = originalGroup.entries.filter(
+              (entry) =>
+                !completedEntries.some(
+                  (completed) => completed.resultID === entry.resultID,
+                ),
+            );
+            currentOperation = remaining.length
+              ? replaceV2Group(currentOperation, {
+                  ...originalGroup,
+                  entries: remaining,
+                  state: "quarantined",
+                  transition: undefined,
+                })
+              : removeV2Group(currentOperation, originalGroup);
+            if (currentOperation.groups.length > 0) {
+              await this.writeRecycleOperation(currentOperation);
+            }
+          }
+        } finally {
+          release();
+        }
+      } catch (error) {
+        failed.push({
+          error: toError(error).message,
+          id: `${identity.libraryID}/${identity.attachmentKey}`,
+        });
+      } finally {
+        releaseLease();
+      }
+    }
+    let complete =
+      currentOperation.groups.length === 0 &&
+      conflicts.length === 0 &&
+      failed.length === 0;
+    if (currentOperation.groups.length === 0) {
+      try {
+        await this.removeRecycleOperation(currentOperation);
+      } catch (error) {
+        failed.push({
+          error: toError(error).message,
+          id: operation.operationID,
+        });
+        complete = false;
+      }
+    }
+    if (restored > 0) this.latestScan = undefined;
+    return {
+      bytes,
+      complete,
+      conflicts,
+      failed,
+      operationID: operation.operationID,
+      restored,
+    };
+  }
+
+  private async recoverResultRecycleOperation(
+    operation: RecycleOperationManifestV2,
+  ): Promise<RecycleOperationManifestV2 | undefined> {
+    let current = operation;
+    for (const group of operation.groups) {
+      if (group.state === "quarantined") {
+        for (const entry of group.entries) {
+          await this.assertV2Payload(entry, operation.operationID);
+        }
+        continue;
+      }
+      if (!group.transition) {
+        throw new Error(
+          "Result recycle transaction has no transition evidence",
+        );
+      }
+      const liveHash = await this.getGroupLiveManifestHash(group);
+      const { afterManifestSha256: after, beforeManifestSha256: before } =
+        group.transition;
+      if (group.state === "prepared" && liveHash === before) {
+        await this.removeV2GroupPayload(operation.operationID, group);
+        current = removeV2Group(current, group);
+      } else if (group.state === "prepared" && liveHash === after) {
+        current = replaceV2Group(current, {
+          ...group,
+          state: "quarantined",
+        });
+      } else if (group.state === "restoring" && liveHash === before) {
+        current = replaceV2Group(current, {
+          ...group,
+          state: "quarantined",
+          transition: undefined,
+        });
+      } else if (group.state === "restoring" && liveHash === after) {
+        const remaining = await this.finishRecoveredResultRestore(
+          operation.operationID,
+          group,
+        );
+        current = remaining.length
+          ? replaceV2Group(current, {
+              ...group,
+              entries: remaining,
+              state: "quarantined",
+              transition: undefined,
+            })
+          : removeV2Group(current, group);
+      } else {
+        throw new Error("Result recycle transaction has mixed manifest state");
+      }
+      if (current.groups.length > 0) await this.writeRecycleOperation(current);
+    }
+    if (current.groups.length === 0) await this.removeRecycleOperation(current);
+    return current.groups.length > 0 ? current : undefined;
+  }
+
+  private async finishRecoveredResultRestore(
+    operationID: string,
+    group: RecycleAttachmentGroupV2,
+  ): Promise<RecycleResultEntryV2[]> {
+    const manifestPath = PathUtils.join(
+      getFigureResultAttachmentDirectory(
+        group.libraryID,
+        group.attachmentKey,
+        this.zoteroDataDirectory,
+      ),
+      "manifest.json",
+    );
+    const source = await IOUtils.readUTF8(manifestPath);
+    const manifest = decodeFigureResultManifest(source, group);
+    const resultsByID = new Map(
+      manifest.results.map((result) => [result.id, result]),
+    );
+    const remaining: RecycleResultEntryV2[] = [];
+    for (const entry of group.entries) {
+      const existing = resultsByID.get(entry.resultID);
+      if (
+        existing &&
+        !this.resultEntryHasManifestConflict(source, entry) &&
+        (await this.resultEntryAlreadyRestored(manifest, entry))
+      ) {
+        await this.removeV2EntryPayload(operationID, entry);
+      } else {
+        await this.assertV2Payload(entry, operationID);
+        remaining.push(entry);
+      }
+    }
+    return remaining;
+  }
+
+  private async getGroupLiveManifestHash(
+    group: RecycleAttachmentGroupV2,
+  ): Promise<string> {
+    const path = PathUtils.join(
+      getFigureResultAttachmentDirectory(
+        group.libraryID,
+        group.attachmentKey,
+        this.zoteroDataDirectory,
+      ),
+      "manifest.json",
+    );
+    return sha256Text(await IOUtils.readUTF8(path));
+  }
+
+  private async assertV2Payload(
+    entry: RecycleResultEntryV2,
+    operationID: string,
+  ): Promise<void> {
+    await this.assertFileHash(
+      this.v2PayloadPath(operationID, entry.image.payloadRelativePath),
+      entry.image.sha256,
+      entry.image.size,
+      false,
+    );
+    if (entry.formulaCaseFile) {
+      await this.assertFileHash(
+        this.v2PayloadPath(
+          operationID,
+          entry.formulaCaseFile.payloadRelativePath,
+        ),
+        entry.formulaCaseFile.sha256,
+        entry.formulaCaseFile.size,
+        true,
+      );
+    }
+  }
+
+  private async assertResultRecycleOperationPayload(
+    operation: RecycleOperationManifestV2,
+  ): Promise<void> {
+    for (const entry of operation.groups.flatMap(({ entries }) => entries)) {
+      await this.assertV2Payload(entry, operation.operationID);
+    }
+  }
+
+  private resultEntryHasManifestConflict(
+    manifestSource: string,
+    entry: RecycleResultEntryV2,
+  ): boolean {
+    const parsed = JSON.parse(manifestSource) as unknown;
+    if (!isObjectRecord(parsed)) return true;
+    const rawImageCache = isObjectRecord(parsed.imageCache)
+      ? parsed.imageCache
+      : {};
+    const hasImageCache = Object.prototype.hasOwnProperty.call(
+      rawImageCache,
+      entry.resultID,
+    );
+    if (
+      hasImageCache &&
+      stableStringify(rawImageCache[entry.resultID]) !==
+        stableStringify(entry.imageCache)
+    ) {
+      return true;
+    }
+    const rawTranslations = isObjectRecord(parsed.translations)
+      ? parsed.translations
+      : {};
+    const hasTranslations = Object.prototype.hasOwnProperty.call(
+      rawTranslations,
+      entry.resultID,
+    );
+    return (
+      hasTranslations &&
+      stableStringify(rawTranslations[entry.resultID]) !==
+        stableStringify(entry.translations)
+    );
+  }
+
+  private async resultEntryAlreadyRestored(
+    manifest: FigureResultManifest,
+    entry: RecycleResultEntryV2,
+  ): Promise<boolean> {
+    const record = manifest.results.find(({ id }) => id === entry.resultID);
+    if (
+      stableStringify(record) !== stableStringify(entry.record) ||
+      stableStringify(manifest.imageCache[entry.resultID]) !==
+        stableStringify(entry.imageCache) ||
+      stableStringify(manifest.translations[entry.resultID]) !==
+        stableStringify(entry.translations)
+    ) {
+      return false;
+    }
+    return !(await this.resultEntryHasArtifactConflict(entry, true));
+  }
+
+  private async resultEntryHasArtifactConflict(
+    entry: RecycleResultEntryV2,
+    requireExisting = false,
+  ): Promise<boolean> {
+    for (const file of [entry.image, entry.formulaCaseFile].filter(
+      (candidate): candidate is NonNullable<typeof candidate> =>
+        candidate !== undefined,
+    )) {
+      const path = this.absoluteResultPath(file.relativePath);
+      if (!(await IOUtils.exists(path))) {
+        if (requireExisting) return true;
+        continue;
+      }
+      try {
+        await this.assertFileHash(
+          path,
+          file.sha256,
+          file.size,
+          file === entry.formulaCaseFile,
+        );
+      } catch {
+        return true;
+      }
+    }
+    if (entry.record.kind === "formula" && !entry.formulaCaseFile) {
+      const casePath = this.absoluteResultPath(
+        `results/${entry.libraryID}/${entry.attachmentKey}/formula-cases/${entry.resultID}.json`,
+      );
+      if (await IOUtils.exists(casePath)) return true;
+    }
+    return false;
+  }
+
+  private async restoreResultArtifacts(
+    operationID: string,
+    entry: RecycleResultEntryV2,
+  ): Promise<void> {
+    for (const file of [entry.image, entry.formulaCaseFile].filter(
+      (candidate): candidate is NonNullable<typeof candidate> =>
+        candidate !== undefined,
+    )) {
+      const destination = this.absoluteResultPath(file.relativePath);
+      if (await IOUtils.exists(destination)) continue;
+      await this.copyPayloadFile(
+        this.v2PayloadPath(operationID, file.payloadRelativePath),
+        destination,
+        file.sha256,
+        file.size,
+        file === entry.formulaCaseFile,
+      );
+    }
+  }
+
+  private async removeV2EntryPayload(
+    operationID: string,
+    entry: RecycleResultEntryV2,
+  ): Promise<void> {
+    const directory = pathParent(
+      this.v2PayloadPath(operationID, entry.image.payloadRelativePath),
+    );
+    if (directory) {
+      await IOUtils.remove(directory, { ignoreAbsent: true, recursive: true });
+    }
+  }
+
+  private async removeV2GroupPayload(
+    operationID: string,
+    group: RecycleAttachmentGroupV2,
+  ): Promise<void> {
+    for (const entry of group.entries) {
+      await this.removeV2EntryPayload(operationID, entry);
+    }
   }
 
   private async purgeOperations(
@@ -1545,10 +2648,15 @@ export class FigureResultMaintenanceService {
         const tree = await this.scanTree(directory, `recycle/${operationID}`);
         await this.removeRecycleOperation(operation);
         bytes += tree.bytes;
-        approvedFormulaCount += operation.entries.reduce(
-          (sum, entry) => sum + entry.approvedFormulaCount,
-          0,
-        );
+        approvedFormulaCount +=
+          operation.schemaVersion === 2
+            ? operation.groups
+                .flatMap(({ entries }) => entries)
+                .filter(({ approvedFormula }) => approvedFormula).length
+            : operation.entries.reduce(
+                (sum, entry) => sum + entry.approvedFormulaCount,
+                0,
+              );
         purged++;
       } catch (error) {
         failed.push({ error: toError(error).message, id: operationID });
@@ -1631,6 +2739,9 @@ export class FigureResultMaintenanceService {
     operation: RecycleOperationManifest,
   ): Promise<void> {
     validateRecycleOperation(operation, operation.operationID);
+    if (operation.schemaVersion === 2) {
+      await validateRecycleOperationV2StateTokens(operation);
+    }
     const directory = this.operationDirectory(operation.operationID);
     await IOUtils.makeDirectory(directory, {
       createAncestors: true,
@@ -1669,6 +2780,9 @@ export class FigureResultMaintenanceService {
       );
     }
     validateRecycleOperation(parsed, operationID);
+    if (parsed.schemaVersion === 2) {
+      await validateRecycleOperationV2StateTokens(parsed);
+    }
     return parsed;
   }
 
@@ -1692,11 +2806,18 @@ export class FigureResultMaintenanceService {
   private async countRecoverableEntries(
     operation: RecycleOperationManifest,
   ): Promise<number> {
+    if (operation.schemaVersion === 2) {
+      await this.assertResultRecycleOperationPayload(operation);
+      return operation.groups.reduce(
+        (count, { entries }) => count + entries.length,
+        0,
+      );
+    }
     return (await this.listRecoverableEntries(operation)).length;
   }
 
   private async listRecoverableEntries(
-    operation: RecycleOperationManifest,
+    operation: RecycleOperationManifestV1,
   ): Promise<RecycleOperationEntry[]> {
     const entries: RecycleOperationEntry[] = [];
     for (const entry of operation.entries) {
@@ -1947,7 +3068,10 @@ function validateRecycleOperation(
   if (!isObjectRecord(value)) {
     throw new Error("Recycle operation manifest has an invalid structure");
   }
-  if (value.schemaVersion !== FIGURE_RESULT_RECYCLE_SCHEMA_VERSION) {
+  if (
+    value.schemaVersion !== FIGURE_RESULT_RECYCLE_SCHEMA_VERSION &&
+    value.schemaVersion !== FIGURE_RESULT_RECYCLE_BATCH_SCHEMA_VERSION
+  ) {
     throw new Error("Recycle operation manifest has an unsupported schema");
   }
   if (value.operationID !== expectedOperationID) {
@@ -1963,14 +3087,20 @@ function validateRecycleOperation(
     !Number.isFinite(Date.parse(value.expiresAt)) ||
     Date.parse(value.expiresAt) - Date.parse(value.createdAt) !==
       FIGURE_RESULT_RECYCLE_RETENTION_MS ||
-    !Array.isArray(value.entries)
+    (value.schemaVersion === 1
+      ? !Array.isArray(value.entries)
+      : !Array.isArray(value.groups))
   ) {
     throw new Error(
       "Recycle operation manifest has invalid timestamps or entries",
     );
   }
+  if (value.schemaVersion === 2) {
+    validateRecycleOperationV2(value);
+    return;
+  }
   const relativePaths = new Set<string>();
-  for (const candidate of value.entries) {
+  for (const candidate of value.entries as unknown[]) {
     if (!isObjectRecord(candidate)) {
       throw new Error("Recycle operation contains an invalid entry");
     }
@@ -2040,6 +3170,240 @@ function validateRecycleOperation(
   }
 }
 
+function validateRecycleOperationV2(value: Record<string, unknown>): void {
+  if (
+    value.operationKind !== "result-batch" ||
+    !Array.isArray(value.groups) ||
+    value.groups.length === 0
+  ) {
+    throw new Error("Result recycle operation has an invalid kind or groups");
+  }
+  const owners = new Set<string>();
+  let resultCount = 0;
+  for (const candidate of value.groups) {
+    if (
+      !isObjectRecord(candidate) ||
+      !Array.isArray(candidate.entries) ||
+      candidate.entries.length === 0
+    ) {
+      throw new Error("Result recycle operation contains an invalid group");
+    }
+    const attachmentKey = candidate.attachmentKey;
+    const libraryID = candidate.libraryID;
+    if (typeof attachmentKey !== "string") {
+      throw new Error("Result recycle group has an invalid attachment key");
+    }
+    assertFigureResultAttachmentIdentity(libraryID as number, attachmentKey);
+    if (
+      typeof candidate.documentItemKey !== "string" ||
+      !isAttachmentKey(candidate.documentItemKey) ||
+      (candidate.state !== "prepared" &&
+        candidate.state !== "quarantined" &&
+        candidate.state !== "restoring")
+    ) {
+      throw new Error("Result recycle group metadata is invalid");
+    }
+    const owner = `${libraryID}/${attachmentKey}`;
+    if (owners.has(owner))
+      throw new Error("Result recycle owner is duplicated");
+    owners.add(owner);
+    if (candidate.transition !== undefined) {
+      if (
+        !isObjectRecord(candidate.transition) ||
+        (candidate.transition.kind !== "quarantine" &&
+          candidate.transition.kind !== "restore") ||
+        !isSha256(candidate.transition.beforeManifestSha256) ||
+        !isSha256(candidate.transition.afterManifestSha256) ||
+        candidate.transition.beforeManifestSha256 ===
+          candidate.transition.afterManifestSha256
+      ) {
+        throw new Error("Result recycle transition evidence is invalid");
+      }
+    }
+    const transitionKind = isObjectRecord(candidate.transition)
+      ? candidate.transition.kind
+      : undefined;
+    if (
+      (candidate.state === "prepared" && transitionKind !== "quarantine") ||
+      (candidate.state === "restoring" && transitionKind !== "restore") ||
+      (candidate.state === "quarantined" &&
+        transitionKind !== undefined &&
+        transitionKind !== "quarantine")
+    ) {
+      throw new Error("Result recycle transition does not match its state");
+    }
+    const ids = new Set<string>();
+    for (const entry of candidate.entries) {
+      if (!isObjectRecord(entry)) {
+        throw new Error("Result recycle operation contains an invalid entry");
+      }
+      if (
+        entry.libraryID !== libraryID ||
+        entry.attachmentKey !== attachmentKey ||
+        entry.documentItemKey !== candidate.documentItemKey ||
+        typeof entry.resultID !== "string" ||
+        !RESULT_ID_PATTERN.test(entry.resultID) ||
+        ids.has(entry.resultID) ||
+        typeof entry.approvedFormula !== "boolean" ||
+        !isSha256(entry.stateToken) ||
+        !isObjectRecord(entry.record) ||
+        entry.record.id !== entry.resultID ||
+        !isObjectRecord(entry.image)
+      ) {
+        throw new Error("Result recycle entry metadata is invalid");
+      }
+      validateV2File(
+        entry.image,
+        libraryID as number,
+        attachmentKey,
+        entry.resultID,
+        "image",
+      );
+      if (entry.formulaCaseFile !== undefined) {
+        if (!isObjectRecord(entry.formulaCaseFile)) {
+          throw new Error("Result recycle formula case file is invalid");
+        }
+        validateV2File(
+          entry.formulaCaseFile,
+          libraryID as number,
+          attachmentKey,
+          entry.resultID,
+          "formula-case",
+        );
+      }
+      decodeFigureResultManifest(
+        JSON.stringify({
+          attachmentKey,
+          imageCache:
+            entry.imageCache === undefined
+              ? {}
+              : { [entry.resultID]: entry.imageCache },
+          libraryID,
+          results: [entry.record],
+          schemaVersion: 7,
+          translations:
+            entry.translations === undefined
+              ? {}
+              : { [entry.resultID]: entry.translations },
+          updatedAt: value.createdAt,
+        }),
+        { attachmentKey, libraryID: libraryID as number },
+      );
+      const hasFormulaCase = entry.formulaCase !== undefined;
+      const hasFormulaCaseFile = entry.formulaCaseFile !== undefined;
+      if (hasFormulaCase !== hasFormulaCaseFile) {
+        throw new Error("Result recycle formula case payload is incomplete");
+      }
+      if (hasFormulaCase) {
+        if (entry.record.kind !== "formula") {
+          throw new Error("Only formula results may contain formula cases");
+        }
+        const formulaCase = decodeFormulaCase(
+          JSON.stringify(entry.formulaCase),
+          entry.resultID,
+        );
+        if (entry.approvedFormula !== isFormulaCaseHumanApproved(formulaCase)) {
+          throw new Error("Result recycle approval metadata is inconsistent");
+        }
+      } else if (entry.approvedFormula) {
+        throw new Error("A result without a formula case cannot be approved");
+      }
+      ids.add(entry.resultID);
+      resultCount++;
+    }
+  }
+  if (resultCount > FIGURE_RESULT_RECYCLE_RESULT_LIMIT) {
+    throw new Error("Result recycle operation exceeds the result limit");
+  }
+}
+
+async function validateRecycleOperationV2StateTokens(
+  operation: RecycleOperationManifestV2,
+): Promise<void> {
+  for (const entry of operation.groups.flatMap(({ entries }) => entries)) {
+    if ((await computeResultRecycleStateToken(entry)) !== entry.stateToken) {
+      throw new Error("Result recycle entry state token is invalid");
+    }
+  }
+}
+
+async function computeResultRecycleStateToken(
+  entry: Pick<
+    RecycleResultEntryV2,
+    | "attachmentKey"
+    | "documentItemKey"
+    | "formulaCase"
+    | "formulaCaseFile"
+    | "imageCache"
+    | "libraryID"
+    | "record"
+    | "translations"
+  > & { image: Pick<RecycleResultEntryV2["image"], "sha256"> },
+): Promise<string> {
+  return sha256Text(
+    stableStringify({
+      attachmentKey: entry.attachmentKey,
+      documentItemKey: entry.documentItemKey,
+      formulaCase: entry.formulaCase,
+      formulaCaseSha256: entry.formulaCaseFile?.sha256,
+      imageCache: entry.imageCache,
+      imageSha256: entry.image.sha256,
+      libraryID: entry.libraryID,
+      record: entry.record,
+      translations: entry.translations,
+    }),
+  );
+}
+
+function validateV2File(
+  file: Record<string, unknown>,
+  libraryID: number,
+  attachmentKey: string,
+  resultID: string,
+  kind: "formula-case" | "image",
+): void {
+  if (
+    typeof file.relativePath !== "string" ||
+    typeof file.payloadRelativePath !== "string" ||
+    !isNonNegativeInteger(file.size) ||
+    !isSha256(file.sha256)
+  ) {
+    throw new Error("Result recycle file metadata is invalid");
+  }
+  validateResultRelativePath(file.relativePath);
+  validateV2PayloadRelativePath(file.payloadRelativePath);
+  const expectedSource =
+    kind === "image"
+      ? `results/${libraryID}/${attachmentKey}/images/${resultID}.png`
+      : `results/${libraryID}/${attachmentKey}/formula-cases/${resultID}.json`;
+  const expectedPayload =
+    kind === "image"
+      ? `groups/${libraryID}/${attachmentKey}/${resultID}/image.png`
+      : `groups/${libraryID}/${attachmentKey}/${resultID}/formula-case.json`;
+  if (
+    file.relativePath !== expectedSource ||
+    file.payloadRelativePath !== expectedPayload
+  ) {
+    throw new Error("Result recycle file path does not match its owner");
+  }
+}
+
+function validateV2PayloadRelativePath(relativePath: string): void {
+  if (
+    !/^groups\/\d+\/[A-Za-z0-9_-]+\/[a-z0-9][a-z0-9-]{0,127}\/(?:image\.png|formula-case\.json)$/.test(
+      relativePath,
+    ) ||
+    relativePath.includes("..") ||
+    relativePath.includes("\\")
+  ) {
+    throw new Error("Result recycle payload path is unsafe");
+  }
+}
+
+function isSha256(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
 function isRecycleEntryKind(value: string): value is RecycleEntryKind {
   return (
     value === "attachment" ||
@@ -2048,6 +3412,221 @@ function isRecycleEntryKind(value: string): value is RecycleEntryKind {
     value === "unreferenced-formula-case" ||
     value === "unreferenced-image"
   );
+}
+
+function deduplicateResultTargets<T extends ResultRecycleTarget>(
+  targets: readonly T[],
+): T[] {
+  const unique = new Map<string, T>();
+  for (const target of targets) {
+    assertFigureResultAttachmentIdentity(
+      target.libraryID,
+      target.attachmentKey,
+    );
+    if (!RESULT_ID_PATTERN.test(target.resultID)) {
+      throw new Error(`Figure result ID is invalid: ${target.resultID}`);
+    }
+    unique.set(
+      `${target.libraryID}/${target.attachmentKey}/${target.resultID}`,
+      target,
+    );
+  }
+  return [...unique.values()];
+}
+
+function groupResultTargets<T extends ResultRecycleTarget>(
+  targets: readonly T[],
+): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const target of deduplicateResultTargets(targets)) {
+    const key = `${target.libraryID}/${target.attachmentKey}`;
+    const group = groups.get(key) ?? [];
+    group.push(target);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+function createManifestWithoutResults(
+  manifest: FigureResultManifest,
+  source: string,
+  removedIDs: ReadonlySet<string>,
+  updatedAt: string,
+): FigureResultManifest {
+  const results = manifest.results.filter(({ id }) => !removedIDs.has(id));
+  const { imageCache, translations } = mergeRawManifestMetadata(
+    manifest,
+    source,
+  );
+  for (const resultID of removedIDs) {
+    delete imageCache[resultID];
+    delete translations[resultID];
+  }
+  return {
+    ...manifest,
+    imageCache,
+    results,
+    translations,
+    updatedAt,
+  };
+}
+
+function addEntriesToManifest(
+  manifest: FigureResultManifest,
+  source: string,
+  entries: readonly RecycleResultEntryV2[],
+  updatedAt: string,
+): FigureResultManifest {
+  const results = [...manifest.results, ...entries.map(({ record }) => record)];
+  const { imageCache, translations } = mergeRawManifestMetadata(
+    manifest,
+    source,
+  );
+  for (const entry of entries) {
+    if (entry.imageCache) {
+      imageCache[entry.resultID] = entry.imageCache;
+    } else {
+      delete imageCache[entry.resultID];
+    }
+    if (entry.translations) {
+      translations[entry.resultID] = entry.translations;
+    } else {
+      delete translations[entry.resultID];
+    }
+  }
+  return {
+    ...manifest,
+    imageCache,
+    results,
+    translations,
+    updatedAt,
+  };
+}
+
+function mergeRawManifestMetadata(
+  manifest: FigureResultManifest,
+  source: string,
+): Pick<FigureResultManifest, "imageCache" | "translations"> {
+  const parsed = JSON.parse(source) as unknown;
+  if (!isObjectRecord(parsed)) {
+    return {
+      imageCache: { ...manifest.imageCache },
+      translations: { ...manifest.translations },
+    };
+  }
+  const rawImageCache = isObjectRecord(parsed.imageCache)
+    ? parsed.imageCache
+    : {};
+  const rawTranslations = isObjectRecord(parsed.translations)
+    ? parsed.translations
+    : {};
+  return {
+    imageCache: {
+      ...(rawImageCache as FigureResultManifest["imageCache"]),
+      ...manifest.imageCache,
+    },
+    translations: {
+      ...(rawTranslations as FigureResultManifest["translations"]),
+      ...manifest.translations,
+    },
+  };
+}
+
+function assertPreparedResultGroupMatches(
+  expected: PreparedResultGroup,
+  current: PreparedResultGroup,
+): void {
+  if (
+    expected.beforeManifestSha256 !== current.beforeManifestSha256 ||
+    expected.documentItemKey !== current.documentItemKey ||
+    expected.entries.length !== current.entries.length ||
+    expected.entries.some(
+      (entry, index) => entry.stateToken !== current.entries[index]?.stateToken,
+    )
+  ) {
+    throw new AttachmentStateChangedError();
+  }
+}
+
+function sameAttachment(
+  group: Pick<RecycleAttachmentGroupV2, "attachmentKey" | "libraryID">,
+  target: AttachmentMaintenanceTarget,
+): boolean {
+  return (
+    group.libraryID === target.libraryID &&
+    group.attachmentKey === target.attachmentKey
+  );
+}
+
+function replaceV2Group(
+  operation: RecycleOperationManifestV2,
+  replacement: RecycleAttachmentGroupV2,
+): RecycleOperationManifestV2 {
+  return {
+    ...operation,
+    groups: operation.groups.map((group) =>
+      sameAttachment(group, replacement) ? replacement : group,
+    ),
+  };
+}
+
+function removeV2Group(
+  operation: RecycleOperationManifestV2,
+  removed: RecycleAttachmentGroupV2,
+): RecycleOperationManifestV2 {
+  return {
+    ...operation,
+    groups: operation.groups.filter((group) => !sameAttachment(group, removed)),
+  };
+}
+
+function resultCommitFailure(
+  error: unknown,
+  target: AttachmentMaintenanceTarget,
+  resultIDs: string[],
+): ResultRecycleCommitFailure {
+  const failure = maintenanceFailure(
+    error,
+    `${target.libraryID}/${target.attachmentKey}`,
+  );
+  return {
+    ...failure,
+    attachmentKey: target.attachmentKey,
+    libraryID: target.libraryID,
+    resultIDs,
+  };
+}
+
+function utf8Size(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+async function sha256Text(value: string): Promise<string> {
+  return sha256Bytes(new TextEncoder().encode(value));
+}
+
+async function sha256Bytes(value: Uint8Array): Promise<string> {
+  const cryptoObject = globalThis.crypto as Crypto | undefined;
+  if (!cryptoObject?.subtle) throw new Error("SHA-256 is unavailable");
+  const copy = Uint8Array.from(value);
+  const digest = await cryptoObject.subtle.digest("SHA-256", copy.buffer);
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(",")}]`;
+  }
+  if (isObjectRecord(value)) {
+    return `{${Object.keys(value)
+      .sort()
+      .filter((key) => value[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }
 
 function validateResultRelativePath(path: string): void {
