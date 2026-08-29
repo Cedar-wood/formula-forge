@@ -4,6 +4,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -131,6 +132,7 @@ interface CanaryModule {
   scanCredentialCanary(options: {
     canary: string;
     failOnHit?: boolean;
+    includeAllGitObjects?: boolean;
     includeGitRefs?: boolean;
     includeWorkspace?: boolean;
     repositoryRoot?: string;
@@ -216,7 +218,25 @@ test("credential canary scanner covers raw, JSON-escaped, Base64, and archives",
     const logs = path.join(root, "logs");
     const results = path.join(root, "results", "formula-cases");
     const diagnostics = path.join(root, "diagnostics");
-    for (const directory of [prefs, logs, results, diagnostics]) {
+    const recycleV2Payload = path.join(
+      root,
+      "zotero-data",
+      "formula-forge",
+      "recycle",
+      "result-operation-v2",
+      "payload-v2",
+      "groups",
+      "1",
+      "ATTACHMENT",
+      "formula-1",
+    );
+    for (const directory of [
+      prefs,
+      logs,
+      results,
+      diagnostics,
+      recycleV2Payload,
+    ]) {
       mkdirSync(directory, { recursive: true });
     }
     writeFileSync(path.join(prefs, "prefs.js"), canary, "utf8");
@@ -231,6 +251,11 @@ test("credential canary scanner covers raw, JSON-escaped, Base64, and archives",
       "utf8",
     );
     writeFileSync(path.join(diagnostics, "report.json"), "redacted", "utf8");
+    writeFileSync(
+      path.join(recycleV2Payload, "formula-case.json"),
+      JSON.stringify({ providerCredential: canary }),
+      "utf8",
+    );
 
     const archiveSource = path.join(root, "archive-source");
     mkdirSync(path.join(archiveSource, "cases"), { recursive: true });
@@ -239,6 +264,13 @@ test("credential canary scanner covers raw, JSON-escaped, Base64, and archives",
       Buffer.from(canary, "utf8").toString("base64"),
       "utf8",
     );
+    const candidate = path.join(
+      root,
+      ".candidates",
+      "0.1.0-beta.12",
+      "candidate-1",
+    );
+    mkdirSync(candidate, { recursive: true });
     const galleryZip = path.join(root, "gallery-results.zip");
     createDeterministicZip({
       epochSeconds: 1_700_000_000,
@@ -246,8 +278,14 @@ test("credential canary scanner covers raw, JSON-escaped, Base64, and archives",
       sourceDirectory: archiveSource,
     });
     copyFileSync(galleryZip, path.join(root, "portable-case.zfig"));
-    copyFileSync(galleryZip, path.join(root, "plugin.xpi"));
-    copyFileSync(galleryZip, path.join(root, "source.zip"));
+    copyFileSync(
+      galleryZip,
+      path.join(candidate, "formula-forge-0.1.0-beta.12.xpi"),
+    );
+    copyFileSync(
+      galleryZip,
+      path.join(candidate, "formula-forge-0.1.0-beta.12-source.zip"),
+    );
 
     const result = scanCredentialCanary({
       canary,
@@ -257,7 +295,7 @@ test("credential canary scanner covers raw, JSON-escaped, Base64, and archives",
       roots: [root],
     });
     assert.equal(result.status, "failed");
-    assert.ok(result.hits >= 7);
+    assert.ok(result.hits >= 8);
     assert.equal(result.archivesScanned, 4);
     assert.equal(result.archiveEntriesScanned, 4);
     assert.ok(result.findings.some(({ names }) => names.includes("raw-utf8")));
@@ -268,6 +306,25 @@ test("credential canary scanner covers raw, JSON-escaped, Base64, and archives",
     assert.ok(
       result.findings.some(({ label }) =>
         label.includes("gallery-results.zip!/cases/result.json"),
+      ),
+    );
+    assert.ok(
+      result.findings.some(({ label }) =>
+        label.includes(
+          "formula-forge/recycle/result-operation-v2/payload-v2/groups/1/ATTACHMENT/formula-1/formula-case.json",
+        ),
+      ),
+    );
+    assert.ok(
+      result.findings.some(({ label }) =>
+        label.includes("formula-forge-0.1.0-beta.12.xpi!/cases/result.json"),
+      ),
+    );
+    assert.ok(
+      result.findings.some(({ label }) =>
+        label.includes(
+          "formula-forge-0.1.0-beta.12-source.zip!/cases/result.json",
+        ),
       ),
     );
     assert.throws(
@@ -284,6 +341,59 @@ test("credential canary scanner covers raw, JSON-escaped, Base64, and archives",
         assert.equal(error.message.includes(canary), false);
         return true;
       },
+    );
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("credential canary scanner checks all objects restored from a release Git bundle", async () => {
+  const { scanCredentialCanary } = (await importReleaseScript(
+    "scripts/credential-canary-scan.mjs",
+  )) as CanaryModule;
+  const canary = "ff-release-bundle-canary-20260829-secret";
+  const root = mkdtempSync(path.join(tmpdir(), "formula-forge-bundle-canary-"));
+  const repository = path.join(root, "repository");
+  const bundle = path.join(root, "formula-forge-test.bundle");
+  const restored = path.join(root, "restored");
+  try {
+    mkdirSync(repository);
+    runGit(repository, ["init", "--quiet"]);
+    runGit(repository, ["config", "user.name", "Formula Forge Test"]);
+    runGit(repository, ["config", "user.email", "test@formula-forge.invalid"]);
+    const payload = path.join(
+      repository,
+      "formula-forge",
+      "recycle",
+      "operation",
+      "payload-v2",
+      "formula-case.json",
+    );
+    mkdirSync(path.dirname(payload), { recursive: true });
+    writeFileSync(payload, JSON.stringify({ credential: canary }), "utf8");
+    runGit(repository, ["add", "."]);
+    runGit(repository, ["commit", "--quiet", "-m", "bundle fixture"]);
+    runGit(repository, ["bundle", "create", bundle, "--all"]);
+    runGit(root, ["clone", "--quiet", "--no-checkout", bundle, restored]);
+
+    const result = scanCredentialCanary({
+      canary,
+      failOnHit: false,
+      includeAllGitObjects: true,
+      includeGitRefs: true,
+      includeWorkspace: false,
+      repositoryRoot: restored,
+    });
+    assert.equal(result.status, "failed");
+    assert.ok(result.hits > 0);
+    assert.ok(
+      result.findings.some(({ label }) => label.includes("formula-case.json")),
+    );
+
+    const tagger = readFileSync("scripts/release-tag.mjs", "utf8");
+    assert.match(
+      tagger,
+      /restoredCanaryScan\s*=\s*scanCredentialCanary\([\s\S]*includeAllGitObjects:\s*true[\s\S]*repositoryRoot:\s*restored/,
     );
   } finally {
     rmSync(root, { force: true, recursive: true });

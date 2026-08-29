@@ -2,11 +2,17 @@
 
 ## Unreleased
 
-- Plan `0.1.0-beta.12` around recoverable result-level removal: the Figure
-  Library will support moving one result or the current multi-selection to the
-  recycle bin, backed by an atomic per-result transaction and
-  `RecycleManifestV2`. Restore will detect result, PNG, and formula-case
-  conflicts and must not overwrite results produced by a newer analysis.
+- Add recoverable result-level removal to the Reader and Figure Library. A
+  single result or the current selection of up to 1,000 results can be moved to
+  the 30-day recycle bin; selections containing human-approved formulae require
+  a second confirmation.
+- Add `RecycleManifestV2` transactions that preserve each selected result,
+  image, cache metadata, translations, and formula case without changing result
+  schema v7. Exact state checks reject stale confirmations, interrupted moves
+  are recovered on startup, and restore conflicts remain in the recycle bin
+  instead of overwriting newer analysis data.
+- Distinguish result batches from document/PDF maintenance operations in the
+  Preferences recycle view, including result, approved-formula, and PDF counts.
 
 ## 0.1.0-beta.11
 

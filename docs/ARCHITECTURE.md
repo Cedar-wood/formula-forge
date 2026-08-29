@@ -287,7 +287,8 @@ candidate cleanup request to the observed mtime, size, manifest references,
 and Zotero ownership; all facts are checked again under the shared attachment
 lock before a move.
 
-Recoverable moves use their own schema-v1 area:
+Recoverable moves use a versioned operation area. Whole document/PDF and
+verified-maintenance moves retain schema v1:
 
 ```text
 <Zotero data>/formula-forge/recycle/<operationID>/
@@ -295,14 +296,30 @@ Recoverable moves use their own schema-v1 area:
   payload/<original-relative-path>
 ```
 
-Only an explicitly selected whole PDF/document or verified candidate enters
-the recycle area. Restore rejects traversal and reparse points and never
-overwrites a destination created by later analysis; conflicts remain in the
+Reader and Figure Library result-level moves use schema v2:
+
+```text
+<Zotero data>/formula-forge/recycle/<operationID>/
+  operation.json
+  payload-v2/groups/<libraryID>/<attachmentKey>/<resultID>/
+    image.png
+    formula-case.json  # formula results only, when a case exists
+```
+
+Schema v2 records the complete result, image/cache identity, translations, and
+formula case with byte counts and SHA-256 hashes. Targets are grouped by PDF;
+each attachment group has a prepared/quarantined/restoring state plus before
+and after manifest hashes. The Reader can move one result, while Figure Library
+supports one card or the current selection up to 1,000 results. A cross-PDF
+selection is atomic per attachment, not across the whole batch.
+
+Restore rejects traversal and reparse points and never overwrites a result,
+image, or formula case created by later analysis; conflicts remain in the
 operation for manual resolution. Valid operations expire after 30 days. At
-startup Formula Forge may purge only valid, already-expired recycle operations;
-it does not scan the result tree or move new content automatically. Corrupt or
-unknown entries remain diagnostic-only, and ordinary single-result deletion is
-still permanent rather than recoverable.
+startup Formula Forge recovers recognized schema-v2 transitions and may purge
+only valid, already-expired operations; it does not scan the result tree or
+move new content automatically. Corrupt or unknown entries remain
+diagnostic-only. Zotero annotation mirrors are outside the recycle transaction.
 
 Result IDs and matching fingerprints come from detected values, not user
 overrides. A manual caption stores the detector caption in `detectedComment`; a
@@ -350,8 +367,10 @@ transient manifest error leaves the preceding snapshot usable.
 
 A recycle move is intentionally not one transaction with an analysis. It first
 revalidates the scan/target while holding the same attachment lock, then records
-a versioned operation and moves only safe relative paths. Partial I/O failure is
-reported and leaves recoverable state for the next explicit action. Startup
+a versioned operation and moves only safe relative paths. Result-level moves
+also bind the exact result/image/case state seen before confirmation and journal
+each attachment manifest transition. Partial I/O failure is reported and leaves
+recoverable state for startup recovery or the next explicit action. Startup
 expiry cleanup retries failures on later starts but never treats an invalid or
 unknown operation directory as disposable.
 
