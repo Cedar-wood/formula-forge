@@ -62,10 +62,10 @@ moved, deleted, or recreated by the release tools. A transient environment,
 I/O, or npm failure may be retried only while the tag, refs, prepared record,
 and artifacts remain byte-identical. If recovery requires any code or artifact
 change, or a hash/semantic check fails, that version is permanently abandoned
-and the fix is released under the next version (for example, beta.12).
+and the fix is released under the next version (for example, beta.13).
 
 Before tagging, the repository ref inventory must contain only `main`,
-`stabilize/0.1.0-beta.11`, and the recorded upstream/baseline tags. Temporary
+`stabilize/0.1.0-beta.12`, and the recorded upstream/baseline tags. Temporary
 branches, stashes, notes, replace refs, and unrelated tags must be removed from
 the release repository so they cannot enter the all-refs Git bundle. Later
 versions also allow immutable historical release tags only when their tag

@@ -3,7 +3,7 @@
   "version": "0.1.0-beta.12",
   "expectedTag": "v0.1.0-beta.12",
   "versionSource": "package.json",
-  "releaseEligible": false,
+  "releaseEligible": true,
   "historicalReleaseTags": [],
   "allowedAbandonedTags": [
     {
@@ -17,7 +17,7 @@
   "zoteroMatrix": ["10.0.0", "latest-10.0.x"],
   "minimumZoteroVersion": "10.0.0",
   "latestZoteroVersion": "10.0.1",
-  "latestZoteroVersionVerifiedAt": "2026-08-28",
+  "latestZoteroVersionVerifiedAt": "2026-08-29",
   "latestZoteroVersionSource": "https://www.zotero.org/support/changelog",
   "manualInstallationOnly": true,
   "resultSchemaVersion": 7,

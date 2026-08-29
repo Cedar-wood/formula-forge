@@ -153,7 +153,7 @@ test("records provenance, source, model, and Windows release policy", () => {
   assert.deepEqual(beta12Spec.zoteroMatrix, ["10.0.0", "latest-10.0.x"]);
   assert.equal(beta12Spec.minimumZoteroVersion, "10.0.0");
   assert.equal(beta12Spec.latestZoteroVersion, "10.0.1");
-  assert.equal(beta12Spec.latestZoteroVersionVerifiedAt, "2026-08-28");
+  assert.equal(beta12Spec.latestZoteroVersionVerifiedAt, "2026-08-29");
   assert.equal(
     beta12Spec.latestZoteroVersionSource,
     "https://www.zotero.org/support/changelog",
@@ -182,9 +182,9 @@ test("records provenance, source, model, and Windows release policy", () => {
   );
 });
 
-test("records beta.11 as an incomplete checkpoint for beta.12", () => {
+test("records beta.11 as an incomplete checkpoint and enables beta.12 candidates", () => {
   const beta12Spec = readJson("release/versions/0.1.0-beta.12.json");
-  assert.equal(beta12Spec.releaseEligible, false);
+  assert.equal(beta12Spec.releaseEligible, true);
   assert.deepEqual(beta12Spec.historicalReleaseTags, []);
   assert.deepEqual(beta12Spec.allowedAbandonedTags, [
     {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0-beta.12
+
 - Add recoverable result-level removal to the Reader and Figure Library. A
   single result or the current selection of up to 1,000 results can be moved to
   the 30-day recycle bin; selections containing human-approved formulae require
