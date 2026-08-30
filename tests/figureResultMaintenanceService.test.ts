@@ -603,6 +603,47 @@ test("recycles selected results in schema v2 and restores records, images, and f
   }
 });
 
+test("recycles a result when Windows PathUtils rejects embedded separators", async () => {
+  const harness = installMaintenanceHarness();
+  const figure = makeResult(
+    makeCandidate({ comment: "(Windows join)", rect: [20, 2, 30, 12] }),
+  );
+  const service = new FigureResultMaintenanceService({
+    createOperationID: () => "result-batch-windows-join",
+    now: () => NOW,
+  });
+  try {
+    harness.addAttachment(4, "ATTACHMENT", "DOC");
+    seedAttachment(harness, 4, "ATTACHMENT", [figure]);
+    harness.writeBytes(resultPath(4, "ATTACHMENT", figure.id), [4, 2]);
+
+    const permissiveJoin = globalThis.PathUtils.join;
+    globalThis.PathUtils = {
+      ...globalThis.PathUtils,
+      join: (base: string, ...tail: string[]) => {
+        if (tail.some((segment) => /[\\/]/.test(segment))) {
+          throw new Error(
+            "Windows PathUtils.join rejects an embedded separator",
+          );
+        }
+        return permissiveJoin(base, ...tail);
+      },
+    } as typeof PathUtils;
+
+    const plan = await service.prepareResultRecycle([
+      { attachmentKey: "ATTACHMENT", libraryID: 4, resultID: figure.id },
+    ]);
+    assert.equal(plan.resultCount, 1);
+    assert.equal(plan.targets[0].resultID, figure.id);
+    const committed = await service.commitResultRecycle(plan);
+    assert.equal(committed.failed.length, 0);
+    assert.deepEqual(committed.movedResultIDs, [figure.id]);
+    assert.equal(harness.exists(resultPath(4, "ATTACHMENT", figure.id)), false);
+  } finally {
+    harness.restore();
+  }
+});
+
 test("rejects stale result tokens attachment-atomically and permits cross-attachment partial success", async () => {
   const harness = installMaintenanceHarness();
   const first = makeResult(makeCandidate());

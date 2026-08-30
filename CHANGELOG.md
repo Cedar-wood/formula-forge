@@ -15,6 +15,8 @@
   instead of overwriting newer analysis data.
 - Distinguish result batches from document/PDF maintenance operations in the
   Preferences recycle view, including result, approved-formula, and PDF counts.
+- Handle canonical result image paths as separate Windows path components so
+  Gallery and Reader recycle preparation reaches confirmation on Zotero 10.
 
 ## 0.1.0-beta.11
 

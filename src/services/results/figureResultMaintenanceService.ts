@@ -1702,7 +1702,10 @@ export class FigureResultMaintenanceService {
       if (!record) {
         throw new AttachmentStateChangedError();
       }
-      const imagePath = PathUtils.join(directory, record.imageFile);
+      const imagePath = PathUtils.join(
+        directory,
+        ...record.imageFile.split("/"),
+      );
       await this.assertSafePath(imagePath);
       const imageBytes = await IOUtils.read(imagePath);
       const imageSha256 = await sha256Bytes(imageBytes);
