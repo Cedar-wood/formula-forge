@@ -63,6 +63,7 @@ Formula OCR is optional. Profile validation and formula work contact the endpoin
 
 ## Documentation
 
+- [Plugin introduction (Simplified Chinese)](docs/PLUGIN_INTRODUCTION.zh-CN.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Dependency and license audit](docs/DEPENDENCY_AUDIT.md)
 - [AGPL-3.0-or-later license](LICENSE)

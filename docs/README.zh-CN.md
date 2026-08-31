@@ -57,6 +57,7 @@ PDF 解析、渲染、版面检测和本地结果存储均留在当前设备。3
 
 ## 文档
 
+- [插件介绍与 beta.12 发布说明](PLUGIN_INTRODUCTION.zh-CN.md)
 - [架构说明](ARCHITECTURE.md)
 - [依赖与许可证审计](DEPENDENCY_AUDIT.md)
 - [AGPL-3.0-or-later 许可证](../LICENSE)
