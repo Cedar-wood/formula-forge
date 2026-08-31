@@ -57,7 +57,7 @@
   },
   "devDependencies": {
     "@types/katex": "^0.16.7",
-    "@types/node": "^20.10.4",
+    "@types/node": "^26.4.0",
     "@typescript-eslint/eslint-plugin": "^6.14.0",
     "@typescript-eslint/parser": "^6.14.0",
     "chokidar": "^3.5.3",
