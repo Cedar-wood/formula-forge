@@ -530,6 +530,7 @@ function validateCanarySummary(summary, { canaryID, label, requiredRoots }) {
     "representations",
     "gitBlobsScanned",
     "filesScanned",
+    "emptyRuntimeLocksSkipped",
     "archivesScanned",
     "archiveEntriesScanned",
     "rootsScanned",
@@ -549,6 +550,7 @@ function validateCanarySummary(summary, { canaryID, label, requiredRoots }) {
   for (const field of [
     "gitBlobsScanned",
     "filesScanned",
+    "emptyRuntimeLocksSkipped",
     "archivesScanned",
     "archiveEntriesScanned",
     "rootsScanned",

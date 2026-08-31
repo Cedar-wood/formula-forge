@@ -227,6 +227,10 @@ test("build and release scripts contain deterministic and manual-only guards", (
   const verifier = readFileSync("scripts/release-verify.mjs", "utf8");
   const tagger = readFileSync("scripts/release-tag.mjs", "utf8");
   const scanner = readFileSync("scripts/credential-canary-scan.mjs", "utf8");
+  const recordValidator = readFileSync(
+    "scripts/release-record-validation.mjs",
+    "utf8",
+  );
   assert.match(build, /createDeterministicZip/);
   assert.doesNotMatch(build, /compressDir|prepareUpdateJson|Date\.now\(\)/);
   assert.match(verifier, /Production builds are not reproducible/);
@@ -260,6 +264,7 @@ test("build and release scripts contain deterministic and manual-only guards", (
   assert.match(scanner, /rev-list", "--objects", "--all/);
   assert.match(scanner, /json-escaped-utf8/);
   assert.match(scanner, /base64url-unpadded/);
+  assert.match(recordValidator, /"emptyRuntimeLocksSkipped"/);
   assert.match(build, /chrome\/content\/third-party[\s\S]*onnxruntime-LICENSE/);
   assert.match(
     build,
