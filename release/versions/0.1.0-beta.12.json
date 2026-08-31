@@ -13,8 +13,32 @@
     }
   ],
   "channel": "windows-test-preview",
-  "supportedPlatforms": ["windows-10-x64", "windows-11-x64"],
-  "zoteroMatrix": ["10.0", "latest-10.0.x"],
+  "windowsReportProfile": "beta-minimum-single-platform-v1",
+  "supportedPlatforms": ["windows-11-x64"],
+  "zoteroMatrix": ["10.0.1"],
+  "betaMinimumTarget": {
+    "osVersion": "Windows 11",
+    "osBuild": "26200",
+    "architecture": "x64",
+    "zoteroVersion": "10.0.1"
+  },
+  "deferredCompatibilityClaims": [
+    {
+      "id": "windows-10-x64-zotero-10",
+      "status": "deferred-to-rc",
+      "claimed": false
+    },
+    {
+      "id": "windows-11-x64-zotero-10.0.0",
+      "status": "deferred-to-rc",
+      "claimed": false
+    },
+    {
+      "id": "windows-11-x64-other-zotero-10.0.x",
+      "status": "deferred-to-rc",
+      "claimed": false
+    }
+  ],
   "minimumZoteroVersion": "10.0",
   "latestZoteroVersion": "10.0.1",
   "latestZoteroVersionVerifiedAt": "2026-08-29",

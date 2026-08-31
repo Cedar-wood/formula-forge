@@ -56,6 +56,16 @@ records. `release:backup` requires an explicit destination. None of these
 commands push, publish to npm, create a GitHub Release, or generate an automatic
 update manifest.
 
+The beta.12 version spec selects the explicit
+`beta-minimum-single-platform-v1` report profile. Its release claim is limited
+to Windows 11 x64 build 26200 with Zotero 10.0.1 and requires lifecycle
+(install, enable, restart, uninstall/reinstall), core smoke, one complete user
+flow, a zero-hit credential-canary scan, and that single platform pass. Windows
+10, Zotero 10.0.0, and other Zotero 10.0.x patches are recorded as unclaimed
+and deferred to RC validation. The original four-environment/seven-check
+`windows-full-matrix-v1` validator and template remain available for RC and
+full releases.
+
 `release:tag` performs a clean commit-based XPI/source preflight before it
 creates the tag and repeats both checks from the tag afterwards. A tag is never
 moved, deleted, or recreated by the release tools. A transient environment,

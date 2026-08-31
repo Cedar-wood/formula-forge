@@ -23,6 +23,8 @@ export const REPOSITORY_ROOT = path.resolve(
   "..",
 );
 
+export const WINDOWS_FULL_MATRIX_PROFILE = "windows-full-matrix-v1";
+
 export function loadReleaseContext() {
   const details = readJson("package.json");
   const lock = readJson("package-lock.json");
@@ -177,6 +179,11 @@ export function loadReleaseContext() {
     "configured source filename",
   );
   assertEqual(spec.expectedTag, names.tag, "version-spec expected tag");
+  const windowsReportProfile = resolveWindowsReportProfile({ config, spec });
+  const windowsReportTemplate = resolveWindowsReportTemplate({
+    config,
+    spec,
+  });
   assertEqual(
     config.artifactNames?.completion,
     config.recordCompleteFile,
@@ -206,7 +213,37 @@ export function loadReleaseContext() {
     spec,
     specFile,
     version,
+    windowsReportProfile,
+    windowsReportTemplate,
   };
+}
+
+export function resolveWindowsReportProfile({ config, spec }) {
+  const profile = spec.windowsReportProfile ?? WINDOWS_FULL_MATRIX_PROFILE;
+  const templates = config.windowsReportTemplates;
+  if (
+    typeof profile !== "string" ||
+    !templates ||
+    typeof templates !== "object" ||
+    typeof templates[profile] !== "string"
+  ) {
+    throw new Error(`Unsupported Windows report profile ${String(profile)}`);
+  }
+  return profile;
+}
+
+export function resolveWindowsReportTemplate(context) {
+  const profile = resolveWindowsReportProfile(context);
+  const template = context.config.windowsReportTemplates[profile];
+  if (
+    profile === WINDOWS_FULL_MATRIX_PROFILE &&
+    template !== context.config.windowsReportTemplate
+  ) {
+    throw new Error(
+      "Full Windows matrix profile must retain the legacy report template",
+    );
+  }
+  return template;
 }
 
 export function getGitMetadata({

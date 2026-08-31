@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 2,
+  "releaseGateProfile": "beta-minimum-single-platform-v1",
+  "candidateID": "__CANDIDATE_ID__",
+  "version": "__VERSION__",
+  "expectedTag": "__TAG__",
+  "sourceCommit": "__SOURCE_COMMIT__",
+  "sourceTree": "__SOURCE_TREE__",
+  "xpiFile": "__XPI_FILE__",
+  "xpiSha256": "__XPI_SHA256__",
+  "createdAt": "__CREATED_AT__",
+  "matrixRun": 1,
+  "completedAt": null,
+  "tester": null,
+  "verdict": "pending",
+  "p0Open": null,
+  "p1RegressionsOpen": null,
+  "credentialCanaryHits": null,
+  "credentialCanaryID": "__CREDENTIAL_CANARY_ID__",
+  "credentialCanaryEvidence": "",
+  "dataLossObserved": null,
+  "approvalRollbackObserved": null,
+  "permanentlyStuckTasksObserved": null,
+  "environments": [
+    {
+      "osVersion": "Windows 11",
+      "osBuild": null,
+      "architecture": "x64",
+      "zoteroTrack": "pinned-beta-minimum",
+      "zoteroVersion": "10.0.1",
+      "hardware": null,
+      "sourceCommit": "__SOURCE_COMMIT__",
+      "sourceTree": "__SOURCE_TREE__",
+      "xpiSha256": "__XPI_SHA256__",
+      "status": "pending",
+      "evidence": ""
+    }
+  ],
+  "checks": [
+    {
+      "id": "installation-enable-restart-uninstall-reinstall",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "core-functional-smoke",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "complete-user-flow",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "credential-canary-zero",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "single-windows-platform-pass",
+      "status": "pending",
+      "evidence": ""
+    }
+  ],
+  "deferredCompatibilityClaims": [
+    {
+      "id": "windows-10-x64-zotero-10",
+      "status": "deferred-to-rc",
+      "claimed": false
+    },
+    {
+      "id": "windows-11-x64-zotero-10.0.0",
+      "status": "deferred-to-rc",
+      "claimed": false
+    },
+    {
+      "id": "windows-11-x64-other-zotero-10.0.x",
+      "status": "deferred-to-rc",
+      "claimed": false
+    }
+  ]
+}

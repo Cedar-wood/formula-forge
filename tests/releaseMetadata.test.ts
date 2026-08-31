@@ -49,6 +49,7 @@ test("records provenance, source, model, and Windows release policy", () => {
     "release/versions/0.1.0-beta.11.json",
     "release/versions/0.1.0-beta.12.json",
     "release/templates/windows-test-report-v1.json",
+    "release/templates/windows-test-report-beta-minimum-v1.json",
     "third_party/licenses/onnxruntime-MIT.txt",
   ]) {
     assert.equal(existsSync(file), true, file);
@@ -97,6 +98,11 @@ test("records provenance, source, model, and Windows release policy", () => {
   );
   assert.equal(config.updatePolicy, "manual-only");
   assert.equal(config.updateURL, "https://formula-forge.invalid/update.json");
+  assert.deepEqual(config.windowsReportTemplates, {
+    "windows-full-matrix-v1": "release/templates/windows-test-report-v1.json",
+    "beta-minimum-single-platform-v1":
+      "release/templates/windows-test-report-beta-minimum-v1.json",
+  });
   assert.equal(config.deterministicZip.entryOrder, "lexical-posix-path");
   assert.equal(config.deterministicZip.timestampSource, "SOURCE_DATE_EPOCH");
   assert.equal(config.deterministicZip.fileMode, "0644");
@@ -146,11 +152,35 @@ test("records provenance, source, model, and Windows release policy", () => {
   assert.equal(beta12Spec.version, "0.1.0-beta.12");
   assert.equal(beta12Spec.expectedTag, "v0.1.0-beta.12");
   assert.equal(beta12Spec.versionSource, "package.json");
-  assert.deepEqual(beta12Spec.supportedPlatforms, [
-    "windows-10-x64",
-    "windows-11-x64",
+  assert.equal(
+    beta12Spec.windowsReportProfile,
+    "beta-minimum-single-platform-v1",
+  );
+  assert.deepEqual(beta12Spec.supportedPlatforms, ["windows-11-x64"]);
+  assert.deepEqual(beta12Spec.zoteroMatrix, ["10.0.1"]);
+  assert.deepEqual(beta12Spec.betaMinimumTarget, {
+    osVersion: "Windows 11",
+    osBuild: "26200",
+    architecture: "x64",
+    zoteroVersion: "10.0.1",
+  });
+  assert.deepEqual(beta12Spec.deferredCompatibilityClaims, [
+    {
+      id: "windows-10-x64-zotero-10",
+      status: "deferred-to-rc",
+      claimed: false,
+    },
+    {
+      id: "windows-11-x64-zotero-10.0.0",
+      status: "deferred-to-rc",
+      claimed: false,
+    },
+    {
+      id: "windows-11-x64-other-zotero-10.0.x",
+      status: "deferred-to-rc",
+      claimed: false,
+    },
   ]);
-  assert.deepEqual(beta12Spec.zoteroMatrix, ["10.0", "latest-10.0.x"]);
   assert.equal(beta12Spec.minimumZoteroVersion, "10.0");
   assert.equal(beta12Spec.latestZoteroVersion, "10.0.1");
   assert.equal(beta12Spec.latestZoteroVersionVerifiedAt, "2026-08-29");
@@ -170,10 +200,7 @@ test("records provenance, source, model, and Windows release policy", () => {
     approvalRollbackObserved: false,
     permanentlyStuckTasksObserved: false,
   });
-  assert.deepEqual(spec.supportedPlatforms, [
-    "windows-10-x64",
-    "windows-11-x64",
-  ]);
+  assert.deepEqual(spec.supportedPlatforms, ["windows-11-x64"]);
   assert.equal(spec.resultSchemaVersion, 7);
   assert.equal(spec.releaseCriteria.credentialCanaryHits, 0);
   assert.match(
@@ -278,6 +305,16 @@ test("build and release scripts contain deterministic and manual-only guards", (
     readJson("release/templates/windows-test-report-v1.json").matrixRun,
     1,
   );
+  const minimumTemplate = readJson(
+    "release/templates/windows-test-report-beta-minimum-v1.json",
+  );
+  assert.equal(minimumTemplate.schemaVersion, 2);
+  assert.equal(
+    minimumTemplate.releaseGateProfile,
+    "beta-minimum-single-platform-v1",
+  );
+  assert.equal(minimumTemplate.environments.length, 1);
+  assert.equal(minimumTemplate.checks.length, 5);
 });
 
 test("release bundle accepts only direct candidate-N version records", async () => {

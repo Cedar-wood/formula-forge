@@ -49,6 +49,10 @@
   "indexFile": "INDEX.json",
   "versionSpecDirectory": "release/versions",
   "windowsReportTemplate": "release/templates/windows-test-report-v1.json",
+  "windowsReportTemplates": {
+    "windows-full-matrix-v1": "release/templates/windows-test-report-v1.json",
+    "beta-minimum-single-platform-v1": "release/templates/windows-test-report-beta-minimum-v1.json"
+  },
   "bundleSuffix": "windows-preview",
   "updatePolicy": "manual-only",
   "updateURL": "https://formula-forge.invalid/update.json",

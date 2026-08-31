@@ -103,6 +103,7 @@ const requiredAssets = [
   "release/versions/0.1.0-beta.11.json",
   "release/versions/0.1.0-beta.12.json",
   "release/templates/windows-test-report-v1.json",
+  "release/templates/windows-test-report-beta-minimum-v1.json",
   "addon/chrome/content/figure-sidebar.css",
   "addon/chrome/content/gallery/gallery.css",
   "addon/chrome/content/gallery/index.html",
@@ -206,6 +207,11 @@ function validatePluginIdentity() {
   if (
     releaseConfig.windowsReportTemplate !==
       "release/templates/windows-test-report-v1.json" ||
+    releaseConfig.windowsReportTemplates?.["windows-full-matrix-v1"] !==
+      releaseConfig.windowsReportTemplate ||
+    releaseConfig.windowsReportTemplates?.[
+      "beta-minimum-single-platform-v1"
+    ] !== "release/templates/windows-test-report-beta-minimum-v1.json" ||
     versionSpec.version !== details.version
   ) {
     throw new Error(

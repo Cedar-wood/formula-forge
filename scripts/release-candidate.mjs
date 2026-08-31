@@ -145,21 +145,17 @@ export async function createReleaseCandidate() {
       renderReleaseNotes(context.version),
     );
 
-    const report = renderTokens(
-      readJson(context.config.windowsReportTemplate),
-      {
-        CANDIDATE_ID: candidateName,
-        CREATED_AT: new Date(gitMetadata.epochSeconds * 1000).toISOString(),
-        SOURCE_COMMIT: gitMetadata.commit,
-        SOURCE_TREE: gitMetadata.tree,
-        TAG: context.names.tag,
-        VERSION: context.version,
-        XPI_FILE: context.names.xpi,
-        XPI_SHA256: verification.xpiSha256,
-        CREDENTIAL_CANARY_ID:
-          canonicalVerification.credentialCanaryScan.canaryID,
-      },
-    );
+    const report = renderTokens(readJson(context.windowsReportTemplate), {
+      CANDIDATE_ID: candidateName,
+      CREATED_AT: new Date(gitMetadata.epochSeconds * 1000).toISOString(),
+      SOURCE_COMMIT: gitMetadata.commit,
+      SOURCE_TREE: gitMetadata.tree,
+      TAG: context.names.tag,
+      VERSION: context.version,
+      XPI_FILE: context.names.xpi,
+      XPI_SHA256: verification.xpiSha256,
+      CREDENTIAL_CANARY_ID: canonicalVerification.credentialCanaryScan.canaryID,
+    });
     writeJsonAtomic(path.join(temporary, context.names.reportJson), report);
     const credentialCanaryScan = withoutFindings(
       scanCredentialCanary({
